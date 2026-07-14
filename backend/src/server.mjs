@@ -1,0 +1,502 @@
+import { createServer } from "node:http";
+import { mkdir, readFile, stat, writeFile } from "node:fs/promises";
+import { createReadStream } from "node:fs";
+import { basename, extname, join, resolve } from "node:path";
+import { Readable } from "node:stream";
+import { fileURLToPath } from "node:url";
+
+const backendDir = resolve(fileURLToPath(new URL("..", import.meta.url)));
+const repoDir = resolve(backendDir, "..");
+const storageDir = resolve(backendDir, "storage");
+const assetDir = resolve(storageDir, "assets");
+const outputDir = resolve(storageDir, "outputs");
+const eventsPath = resolve(storageDir, "events.ndjson");
+
+const config = {
+  port: Number(process.env.PORT || 3000),
+  publicBaseUrl: String(process.env.PUBLIC_BASE_URL || "http://localhost:3000").replace(/\/$/, ""),
+  frontendOrigin: String(process.env.FRONTEND_ORIGIN || "http://localhost:5173"),
+  useMockGeneration: String(process.env.USE_MOCK_GENERATION || "true") !== "false",
+  runningHubBaseUrl: String(process.env.RUNNINGHUB_BASE_URL || "https://www.runninghub.cn").replace(/\/$/, ""),
+  runningHubApiKey: String(process.env.RUNNINGHUB_API_KEY || "").trim(),
+  runningHubWorkflowId: String(process.env.RUNNINGHUB_WAN_MOVE_WORKFLOW_ID || "2072960520847712257").trim(),
+  runningHubInstanceType: String(process.env.RUNNINGHUB_INSTANCE_TYPE || "plus").trim(),
+};
+
+const sessions = new Map();
+const assets = new Map();
+const jobs = new Map();
+const versions = new Map();
+const events = [];
+const requestToJob = new Map();
+
+function nowIso() {
+  return new Date().toISOString();
+}
+
+function makeId(prefix) {
+  return `${prefix}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
+}
+
+function safeName(name, fallback) {
+  return basename(String(name || fallback)).replace(/[/:\\]/g, "-").trim() || fallback;
+}
+
+function extensionFromMime(mimeType, fallback = ".bin") {
+  const map = {
+    "image/png": ".png",
+    "image/jpeg": ".jpg",
+    "image/webp": ".webp",
+    "video/mp4": ".mp4",
+    "video/webm": ".webm",
+    "application/json": ".json",
+  };
+  return map[mimeType] || fallback;
+}
+
+function json(res, status, payload, headers = {}) {
+  res.writeHead(status, {
+    "content-type": "application/json; charset=utf-8",
+    ...headers,
+  });
+  res.end(JSON.stringify(payload));
+}
+
+function error(res, status, code, message) {
+  json(res, status, { error: { code, message } });
+}
+
+function applyCors(req, res) {
+  const origin = req.headers.origin;
+  if (origin && (origin === config.frontendOrigin || origin.startsWith("http://localhost:"))) {
+    res.setHeader("access-control-allow-origin", origin);
+    res.setHeader("vary", "Origin");
+  }
+  res.setHeader("access-control-allow-credentials", "true");
+  res.setHeader("access-control-allow-methods", "GET,POST,OPTIONS");
+  res.setHeader("access-control-allow-headers", "content-type,x-client-request-id");
+}
+
+function parseCookies(req) {
+  return Object.fromEntries(
+    String(req.headers.cookie || "")
+      .split(";")
+      .map((part) => part.trim())
+      .filter(Boolean)
+      .map((part) => {
+        const index = part.indexOf("=");
+        return [decodeURIComponent(part.slice(0, index)), decodeURIComponent(part.slice(index + 1))];
+      })
+  );
+}
+
+async function readJson(req) {
+  const chunks = [];
+  for await (const chunk of req) chunks.push(chunk);
+  const raw = Buffer.concat(chunks).toString("utf8");
+  return raw ? JSON.parse(raw) : {};
+}
+
+async function readFormData(req) {
+  const request = new Request(`http://localhost${req.url}`, {
+    method: req.method,
+    headers: req.headers,
+    body: Readable.toWeb(req),
+    duplex: "half",
+  });
+  return request.formData();
+}
+
+function sessionFromRequest(req) {
+  const cookies = parseCookies(req);
+  return sessions.get(cookies.motion_session) || null;
+}
+
+function requireSession(req, res) {
+  const session = sessionFromRequest(req);
+  if (!session) {
+    error(res, 401, "SESSION_NOT_FOUND", "当前会话不存在，请重新输入参与者编号。");
+    return null;
+  }
+  return session;
+}
+
+function mediaUrl(kind, fileName) {
+  return `/media/${kind}/${encodeURIComponent(fileName)}`;
+}
+
+async function sendFile(res, filePath, mimeType = "application/octet-stream") {
+  try {
+    await stat(filePath);
+    res.writeHead(200, { "content-type": mimeType });
+    createReadStream(filePath).pipe(res);
+  } catch {
+    error(res, 404, "MEDIA_NOT_FOUND", "文件不存在。");
+  }
+}
+
+function mimeFromFileName(fileName, fallback = "application/octet-stream") {
+  const ext = extname(fileName).toLowerCase();
+  if (ext === ".png") return "image/png";
+  if (ext === ".jpg" || ext === ".jpeg") return "image/jpeg";
+  if (ext === ".webp") return "image/webp";
+  if (ext === ".mp4") return "video/mp4";
+  if (ext === ".webm") return "video/webm";
+  if (ext === ".json") return "application/json";
+  return fallback;
+}
+
+function setJobStatus(job, status, patch = {}) {
+  Object.assign(job, { status, ...patch });
+}
+
+function versionForJob(input, job, outputUrl, outputType = "video", mimeType = "video/mp4") {
+  return {
+    id: makeId("version"),
+    projectId: input.projectId,
+    sourceJobId: job.id,
+    parentVersionId: input.baseVersionId || null,
+    title: titleForMode(input),
+    sourceType: input.mode,
+    target: input.target,
+    brief: input.brief,
+    instruction: input.instruction,
+    outputUrl,
+    outputType,
+    mimeType,
+    fileName: basename(outputUrl),
+    createdAt: nowIso(),
+  };
+}
+
+function titleForMode(input) {
+  const labels = {
+    initial: "Initial motion",
+    text_edit: "Text edit",
+    motion_edit: "Gesture edit",
+    combined_edit: "Combined edit",
+  };
+  return `${labels[input.mode] || "Motion"} - ${new Date().toLocaleTimeString("zh-CN", { hour12: false })}`;
+}
+
+async function createMockOutput(input, job) {
+  const mockName = input.mode === "initial" ? "initial-motion.mp4" : "edited-motion.mp4";
+  const source = resolve(repoDir, "public", "mock", mockName);
+  const outputName = `${job.id}.mp4`;
+  const target = resolve(outputDir, outputName);
+  await writeFile(target, await readFile(source));
+  return mediaUrl("outputs", outputName);
+}
+
+function extractGestureTracks(gesture) {
+  const hands = [gesture?.rightHand, gesture?.leftHand].filter((hand) => hand?.pathPoints?.length);
+  return hands.map((hand) => hand.pathPoints);
+}
+
+function interpolatePoint(points, ratio) {
+  if (!points.length) return { x: 0.5, y: 0.5 };
+  if (points.length === 1) return points[0];
+  const firstTime = Number(points[0].t || 0);
+  const lastTime = Number(points.at(-1).t || firstTime + 1);
+  const targetTime = firstTime + (lastTime - firstTime) * ratio;
+  let nextIndex = points.findIndex((point) => Number(point.t || 0) >= targetTime);
+  if (nextIndex <= 0) nextIndex = 1;
+  const previous = points[nextIndex - 1];
+  const next = points[nextIndex] || previous;
+  const span = Math.max(1, Number(next.t || 0) - Number(previous.t || 0));
+  const local = Math.max(0, Math.min(1, (targetTime - Number(previous.t || 0)) / span));
+  return {
+    x: Number(previous.x) + (Number(next.x) - Number(previous.x)) * local,
+    y: Number(previous.y) + (Number(next.y) - Number(previous.y)) * local,
+  };
+}
+
+function gestureToWanMoveSpline(gesture) {
+  const targetWidth = 480;
+  const targetHeight = 848;
+  const frameCount = 81;
+  const tracks = extractGestureTracks(gesture);
+  if (!tracks.length) throw new Error("缺少手势轨迹。");
+  const coordinates = tracks.map((points) =>
+    Array.from({ length: frameCount }, (_, index) => {
+      const point = interpolatePoint(points, index / (frameCount - 1));
+      return {
+        x: Math.max(0, Math.min(targetWidth, Number(point.x) * targetWidth)),
+        y: Math.max(0, Math.min(targetHeight, Number(point.y) * targetHeight)),
+      };
+    })
+  );
+  const pointsStore = tracks.map((points, index) => ({
+    points: points.map((point) => ({
+      x: Math.max(0, Math.min(targetWidth, Number(point.x) * targetWidth)),
+      y: Math.max(0, Math.min(targetHeight, Number(point.y) * targetHeight)),
+    })),
+    color: index === 0 ? "#ff4f9a" : "#2f80ed",
+    name: index === 0 ? "Right hand object track" : "Left hand track",
+  }));
+  return {
+    coordinates: JSON.stringify(coordinates),
+    pointsStore: JSON.stringify(pointsStore),
+  };
+}
+
+function runningHubError(result, fallback) {
+  return result?.errorMessage || result?.failedReason?.message || result?.msg || result?.message || fallback;
+}
+
+async function runningHubJson(path, body) {
+  const response = await fetch(`${config.runningHubBaseUrl}${path}`, {
+    method: "POST",
+    headers: {
+      authorization: `Bearer ${config.runningHubApiKey}`,
+      "content-type": "application/json",
+    },
+    body: JSON.stringify(body),
+  });
+  const result = await response.json().catch(() => ({}));
+  if (!response.ok) {
+    throw new Error(runningHubError(result, `RunningHub 请求失败：${response.status}`));
+  }
+  return result;
+}
+
+async function uploadRunningHubImage(asset) {
+  const buffer = await readFile(asset.localPath);
+  const form = new FormData();
+  form.append("file", new Blob([buffer], { type: asset.mimeType }), asset.originalName);
+  const response = await fetch(`${config.runningHubBaseUrl}/openapi/v2/media/upload/binary`, {
+    method: "POST",
+    headers: { authorization: `Bearer ${config.runningHubApiKey}` },
+    body: form,
+  });
+  const result = await response.json().catch(() => ({}));
+  if (!response.ok || !result?.data?.fileName) {
+    throw new Error(runningHubError(result, `RunningHub 图片上传失败：${response.status}`));
+  }
+  return result.data.fileName;
+}
+
+async function runRunningHub(input) {
+  if (!config.runningHubApiKey) throw new Error("后端未配置 RUNNINGHUB_API_KEY。");
+  if (!input.referenceAssetId) throw new Error("RunningHub Wan-Move 需要 referenceAssetId。");
+  const asset = assets.get(input.referenceAssetId);
+  if (!asset) throw new Error("引用图资源不存在。");
+  const uploadedImage = await uploadRunningHubImage(asset);
+  const spline = gestureToWanMoveSpline(input.gesture);
+  const prompt = [input.brief, input.instruction].filter(Boolean).join("\n");
+  const createResult = await runningHubJson("/task/openapi/create", {
+    apiKey: config.runningHubApiKey,
+    workflowId: config.runningHubWorkflowId,
+    instanceType: config.runningHubInstanceType,
+    nodeInfoList: [
+      { nodeId: "58", fieldName: "image", fieldValue: uploadedImage },
+      { nodeId: "16", fieldName: "positive_prompt", fieldValue: prompt },
+      { nodeId: "77", fieldName: "points_store", fieldValue: spline.pointsStore },
+      { nodeId: "77", fieldName: "coordinates", fieldValue: spline.coordinates },
+    ],
+  });
+  const taskId = createResult?.data?.taskId || createResult?.taskId;
+  if (!taskId) throw new Error(runningHubError(createResult, "RunningHub 没有返回任务 ID。"));
+
+  const deadline = Date.now() + 35 * 60 * 1000;
+  while (Date.now() < deadline) {
+    await new Promise((resolveTimer) => setTimeout(resolveTimer, 5000));
+    const query = await runningHubJson("/openapi/v2/query", { taskId });
+    const status = String(query?.status || query?.data?.status || "").toUpperCase();
+    if (status === "FAILED" || query?.errorCode) {
+      throw new Error(runningHubError(query, "RunningHub 任务失败。"));
+    }
+    if (status === "SUCCESS") {
+      const results = Array.isArray(query.results) ? query.results : [];
+      const videos = results.filter((item) => item?.url && /video|mp4|mov|webm/i.test(String(item.outputType || item.url)));
+      const preferred = videos.find((item) => String(item.nodeId || "") === "92") || videos.at(-1);
+      if (!preferred?.url) throw new Error("RunningHub 任务完成，但没有返回视频。");
+      return preferred.url;
+    }
+  }
+  throw new Error("RunningHub 生成超过 35 分钟，已停止等待。");
+}
+
+async function runJob(job, input) {
+  try {
+    setJobStatus(job, "SUBMITTING");
+    await new Promise((resolveTimer) => setTimeout(resolveTimer, 400));
+    setJobStatus(job, "QUEUED", { queuePosition: 1 });
+    await new Promise((resolveTimer) => setTimeout(resolveTimer, 700));
+    setJobStatus(job, "RUNNING", { queuePosition: null });
+
+    const outputUrl = config.useMockGeneration ? await createMockOutput(input, job) : await runRunningHub(input);
+
+    setJobStatus(job, "PROCESSING_OUTPUT");
+    await new Promise((resolveTimer) => setTimeout(resolveTimer, 300));
+    const version = versionForJob(input, job, outputUrl);
+    versions.set(version.id, version);
+    setJobStatus(job, "SUCCEEDED", { completedAt: nowIso() });
+    job.versionId = version.id;
+  } catch (jobError) {
+    setJobStatus(job, "FAILED", {
+      completedAt: nowIso(),
+      error: { code: "GENERATION_FAILED", message: jobError.message || "动画生成失败，请重试。" },
+    });
+  }
+}
+
+async function handleApi(req, res, pathname) {
+  if (req.method === "POST" && pathname === "/api/session/start") {
+    const body = await readJson(req);
+    const code = String(body.participantCode || "").trim();
+    if (!/^[\w-]{1,64}$/.test(code)) {
+      return error(res, 400, "INVALID_PARTICIPANT_CODE", "参与者编号格式不正确。");
+    }
+    const sessionId = makeId("session");
+    const session = {
+      participant: { id: `participant_${code}`, code },
+      project: { id: `project_${code}`, title: "Study Project" },
+    };
+    sessions.set(sessionId, session);
+    return json(res, 200, session, {
+      "set-cookie": `motion_session=${encodeURIComponent(sessionId)}; HttpOnly; Path=/; SameSite=Lax`,
+    });
+  }
+
+  if (req.method === "GET" && pathname === "/api/session/current") {
+    const session = requireSession(req, res);
+    if (!session) return;
+    return json(res, 200, session);
+  }
+
+  if (req.method === "POST" && pathname === "/api/assets") {
+    requireSession(req, res);
+    const form = await readFormData(req);
+    const file = form.get("file");
+    const projectId = String(form.get("projectId") || "").trim();
+    if (!file || typeof file === "string" || !projectId) {
+      return error(res, 400, "INVALID_ASSET_UPLOAD", "缺少上传文件或 projectId。");
+    }
+    const mimeType = file.type || "application/octet-stream";
+    const originalName = safeName(file.name, `asset${extensionFromMime(mimeType)}`);
+    const id = makeId("asset");
+    const storedName = `${id}${extensionFromMime(mimeType, extname(originalName) || ".bin")}`;
+    const localPath = resolve(assetDir, storedName);
+    await writeFile(localPath, Buffer.from(await file.arrayBuffer()));
+    const asset = {
+      id,
+      projectId,
+      originalName,
+      mimeType,
+      previewUrl: mediaUrl("assets", storedName),
+      localPath,
+      storedName,
+    };
+    assets.set(id, asset);
+    return json(res, 200, {
+      asset: {
+        id: asset.id,
+        projectId: asset.projectId,
+        originalName: asset.originalName,
+        mimeType: asset.mimeType,
+        previewUrl: asset.previewUrl,
+      },
+    });
+  }
+
+  if (req.method === "POST" && pathname === "/api/jobs") {
+    requireSession(req, res);
+    const input = await readJson(req);
+    if (!input.clientRequestId || !input.projectId || !input.mode || !input.brief) {
+      return error(res, 400, "INVALID_JOB_INPUT", "创建任务缺少必要字段。");
+    }
+    if (requestToJob.has(input.clientRequestId)) {
+      return json(res, 202, { job: jobs.get(requestToJob.get(input.clientRequestId)) });
+    }
+    const job = {
+      id: makeId("job"),
+      mode: input.mode,
+      status: "PENDING",
+      queuePosition: 1,
+      error: null,
+      createdAt: nowIso(),
+      completedAt: null,
+    };
+    jobs.set(job.id, job);
+    requestToJob.set(input.clientRequestId, job.id);
+    runJob(job, input);
+    return json(res, 202, { job });
+  }
+
+  const jobMatch = pathname.match(/^\/api\/jobs\/([^/]+)$/);
+  if (req.method === "GET" && jobMatch) {
+    requireSession(req, res);
+    const job = jobs.get(decodeURIComponent(jobMatch[1]));
+    if (!job) return error(res, 404, "JOB_NOT_FOUND", "任务不存在。");
+    return json(res, 200, { job, version: job.versionId ? versions.get(job.versionId) || null : null });
+  }
+
+  const cancelMatch = pathname.match(/^\/api\/jobs\/([^/]+)\/cancel$/);
+  if (req.method === "POST" && cancelMatch) {
+    requireSession(req, res);
+    const job = jobs.get(decodeURIComponent(cancelMatch[1]));
+    if (!job) return error(res, 404, "JOB_NOT_FOUND", "任务不存在。");
+    if (!["SUCCEEDED", "FAILED", "CANCELLED"].includes(job.status)) {
+      setJobStatus(job, "CANCELLED", { completedAt: nowIso(), queuePosition: null });
+    }
+    return json(res, 200, { job });
+  }
+
+  const versionsMatch = pathname.match(/^\/api\/projects\/([^/]+)\/versions$/);
+  if (req.method === "GET" && versionsMatch) {
+    requireSession(req, res);
+    const projectId = decodeURIComponent(versionsMatch[1]);
+    const list = [...versions.values()]
+      .filter((version) => version.projectId === projectId)
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+    return json(res, 200, { versions: list });
+  }
+
+  if (req.method === "POST" && pathname === "/api/events") {
+    requireSession(req, res);
+    const body = await readJson(req);
+    events.push({ ...body, createdAt: nowIso() });
+    await writeFile(eventsPath, events.map((event) => JSON.stringify(event)).join("\n") + "\n");
+    return json(res, 204, {});
+  }
+
+  return error(res, 404, "NOT_FOUND", "接口不存在。");
+}
+
+async function handleRequest(req, res) {
+  applyCors(req, res);
+  if (req.method === "OPTIONS") {
+    res.writeHead(204);
+    res.end();
+    return;
+  }
+
+  try {
+    const url = new URL(req.url, config.publicBaseUrl);
+    const pathname = decodeURIComponent(url.pathname);
+    if (pathname.startsWith("/api/")) {
+      return await handleApi(req, res, pathname);
+    }
+    const assetMatch = pathname.match(/^\/media\/assets\/(.+)$/);
+    if (req.method === "GET" && assetMatch) {
+      const fileName = safeName(assetMatch[1], "asset.bin");
+      return await sendFile(res, resolve(assetDir, fileName), mimeFromFileName(fileName));
+    }
+    const outputMatch = pathname.match(/^\/media\/outputs\/(.+)$/);
+    if (req.method === "GET" && outputMatch) {
+      const fileName = safeName(outputMatch[1], "output.mp4");
+      return await sendFile(res, resolve(outputDir, fileName), mimeFromFileName(fileName, "video/mp4"));
+    }
+    return error(res, 404, "NOT_FOUND", "资源不存在。");
+  } catch (requestError) {
+    return error(res, 500, "INTERNAL_ERROR", requestError.message || "后端内部错误。");
+  }
+}
+
+await mkdir(assetDir, { recursive: true });
+await mkdir(outputDir, { recursive: true });
+
+createServer(handleRequest).listen(config.port, () => {
+  console.log(`MotionLab backend listening on ${config.publicBaseUrl}`);
+});

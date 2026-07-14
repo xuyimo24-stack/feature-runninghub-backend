@@ -62,6 +62,16 @@ VITE_API_BASE_URL=http://localhost:3000
 
 前后端同域部署时，`VITE_API_BASE_URL` 留空即可。接口必须符合 [接口约定](docs/接口约定.md)。前端不会直接连接 RunningHub，RunningHub API Key 只能保存在合作者的后端。
 
+本分支提供了一个本地后端骨架，位于 `backend/`：
+
+```bash
+cd backend
+cp .env.example .env
+npm run dev
+```
+
+默认 `USE_MOCK_GENERATION=true`，可在没有 RunningHub 凭据时跑通真实 API 链路。需要接入 RunningHub 时，在 `backend/.env` 中配置 `RUNNINGHUB_API_KEY` 和 `RUNNINGHUB_WAN_MOVE_WORKFLOW_ID`，不要把 `.env` 提交到 Git。
+
 ## 构建与预览
 
 ```bash
@@ -82,6 +92,7 @@ src/mocks/         localStorage Mock Store、时序和内部数据
 src/utils/         请求 ID、动画下载和项目 JSON 导出
 src/components/    保留的原型组件
 docs/              中文接口和交接文档
+backend/           符合接口约定的本地 Node 后端骨架
 ```
 
 ## 环境变量

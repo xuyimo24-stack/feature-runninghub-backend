@@ -12,3 +12,6 @@ dist/
 coverage/
 .vscode/
 .idea/
+
+backend/storage/
+backend/.env
