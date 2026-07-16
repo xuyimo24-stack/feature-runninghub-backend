@@ -1,9 +1,9 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type PointerEvent } from "react";
 import { api } from "./api";
 import { useJobPolling } from "./hooks/useJobPolling";
 import { useParticipantSession } from "./hooks/useParticipantSession";
 import { useProjectVersions } from "./hooks/useProjectVersions";
-import { JOB_STATUS_LABELS, type GestureData, type GetJobResponse, type JobMode, type MotionVersion } from "./types";
+import { JOB_STATUS_LABELS, type GestureData, type GesturePoint, type GetJobResponse, type JobMode, type MotionVersion } from "./types";
 import { createClientRequestId } from "./utils/create-client-request-id";
 import { exportProjectJson } from "./utils/export-project-json";
 
@@ -117,8 +117,14 @@ function ReferenceArtwork({ variant, compact = false }: { variant: ReferenceId; 
   );
 }
 
+function gesturePointsToPath(points: GesturePoint[]) {
+  if (!points.length) return "";
+  return points.map((point, index) => `${index === 0 ? "M" : "L"} ${point.x * 800} ${point.y * 430}`).join(" ");
+}
+
 function MotionStage({
   reference,
+  referencePreviewUrl,
   previewUrl,
   previewType,
   mode,
@@ -128,8 +134,11 @@ function MotionStage({
   showObjects,
   showPath,
   target,
+  gesturePath = [],
+  onGesturePathChange,
 }: {
   reference: ReferenceId;
+  referencePreviewUrl?: string;
   previewUrl?: string;
   previewType?: string;
   mode: Page;
@@ -139,17 +148,71 @@ function MotionStage({
   showObjects: boolean;
   showPath: boolean;
   target?: DetectedSubject;
+  gesturePath?: GesturePoint[];
+  onGesturePathChange?: (points: GesturePoint[]) => void;
 }) {
   const progress = Math.min(1, time / TOTAL_DURATION);
   const imageOutput = previewType?.match(/image|gif|png|jpe?g|webp/i);
+  const drawingStartedAt = useRef(0);
+  const drawingPathRef = useRef<GesturePoint[]>(gesturePath);
+  const hasReferenceImage = Boolean(referencePreviewUrl);
+  const canDrawGesture = mode === "motion" && showPath && Boolean(onGesturePathChange);
+  const defaultInputPath = "M278 338 C318 270 390 228 450 164 C486 126 526 82 570 54";
+  const defaultMappedPath = "M300 350 C344 292 405 246 474 188 C512 154 546 116 585 76";
+  const drawnPath = gesturePointsToPath(gesturePath);
+  const showGeneratedOutput = Boolean(previewUrl && !(mode === "motion" && referencePreviewUrl));
+
+  useEffect(() => {
+    drawingPathRef.current = gesturePath;
+  }, [gesturePath]);
+
+  const pointFromPointer = (event: PointerEvent<HTMLDivElement>): GesturePoint => {
+    const rect = event.currentTarget.getBoundingClientRect();
+    return {
+      x: Math.min(1, Math.max(0, (event.clientX - rect.left) / rect.width)),
+      y: Math.min(1, Math.max(0, (event.clientY - rect.top) / rect.height)),
+      t: Math.max(0, Math.round(performance.now() - drawingStartedAt.current)),
+    };
+  };
+
+  const updateDrawingPath = (points: GesturePoint[]) => {
+    drawingPathRef.current = points;
+    onGesturePathChange?.(points);
+  };
+
+  const startGestureDrawing = (event: PointerEvent<HTMLDivElement>) => {
+    if (!canDrawGesture) return;
+    event.preventDefault();
+    event.currentTarget.setPointerCapture(event.pointerId);
+    drawingStartedAt.current = performance.now();
+    const point = pointFromPointer(event);
+    updateDrawingPath([{ ...point, t: 0 }]);
+  };
+
+  const appendGestureDrawing = (event: PointerEvent<HTMLDivElement>) => {
+    if (!canDrawGesture || !drawingPathRef.current.length) return;
+    const nextPoint = pointFromPointer(event);
+    const previous = drawingPathRef.current[drawingPathRef.current.length - 1];
+    const movedEnough = Math.hypot(nextPoint.x - previous.x, nextPoint.y - previous.y) >= 0.006;
+    const waitedEnough = nextPoint.t - previous.t >= 80;
+    if (!movedEnough && !waitedEnough) return;
+    updateDrawingPath([...drawingPathRef.current, nextPoint]);
+  };
+
+  const finishGestureDrawing = (event: PointerEvent<HTMLDivElement>) => {
+    if (!drawingPathRef.current.length) return;
+    event.currentTarget.releasePointerCapture?.(event.pointerId);
+    if (drawingPathRef.current.length < 2) updateDrawingPath([]);
+  };
+
   return (
     <div className={`motion-stage mode-${mode} ${fitView ? "fit-view" : ""}`} data-testid="motion-stage">
-      {previewUrl && (imageOutput ? <img className="generated-output" src={previewUrl} alt="Generated motion result" /> : <video className="generated-output" src={previewUrl} muted loop autoPlay={playing} />)}
-      {!previewUrl && <>
-        <ReferenceArtwork variant={reference} />
-        <div className="stage-wash" style={{ transform: `translateX(${progress * 42 - 16}px)` }} />
-        <div className={`stage-subject stage-${reference} ${playing ? "is-playing" : ""}`} />
-        <div className={`stage-subject ghost ${playing ? "is-playing" : ""}`} />
+      {showGeneratedOutput && (imageOutput ? <img className="generated-output" src={previewUrl} alt="Generated motion result" /> : <video className="generated-output" src={previewUrl} muted loop autoPlay={playing} />)}
+      {!showGeneratedOutput && <>
+        {hasReferenceImage ? <img className="stage-reference-image" src={referencePreviewUrl} alt="Uploaded reference" /> : <ReferenceArtwork variant={reference} />}
+        {!hasReferenceImage && <div className="stage-wash" style={{ transform: `translateX(${progress * 42 - 16}px)` }} />}
+        {!hasReferenceImage && <div className={`stage-subject stage-${reference} ${playing ? "is-playing" : ""}`} />}
+        {!hasReferenceImage && <div className={`stage-subject ghost ${playing ? "is-playing" : ""}`} />}
       </>}
       {showObjects && <div className="object-labels" aria-hidden="true">
         <span className="camera-label"><Icon name="camera" /> Camera</span>
@@ -157,10 +220,20 @@ function MotionStage({
       </div>}
       {mode === "motion" && <div className="mapping-badge"><span>Input: Left Index</span><span>Mapped: {target?.name ?? "Object"}</span></div>}
       {showPath && <svg className={`motion-path ${mode === "motion" ? "mapped" : ""}`} viewBox="0 0 800 430" aria-hidden="true">
-        <path className="input-path" d="M278 338 C318 270 390 228 450 164 C486 126 526 82 570 54" />
-        {mode === "motion" && <path className="mapped-path" d="M300 350 C344 292 405 246 474 188 C512 154 546 116 585 76" />}
-        <circle cx="278" cy="338" r="8" /><circle cx="570" cy="54" r="8" />
+        <path className="input-path" d={drawnPath || defaultInputPath} />
+        {mode === "motion" && <path className="mapped-path" d={drawnPath || defaultMappedPath} />}
+        {gesturePath.length > 0
+          ? <><circle cx={gesturePath[0].x * 800} cy={gesturePath[0].y * 430} r="8" /><circle cx={gesturePath[gesturePath.length - 1].x * 800} cy={gesturePath[gesturePath.length - 1].y * 430} r="8" /></>
+          : <><circle cx="278" cy="338" r="8" /><circle cx="570" cy="54" r="8" /></>}
       </svg>}
+      {mode === "motion" && <div
+        className={`gesture-draw-layer ${canDrawGesture ? "is-active" : ""}`}
+        aria-label="Draw gesture path"
+        onPointerDown={startGestureDrawing}
+        onPointerMove={appendGestureDrawing}
+        onPointerUp={finishGestureDrawing}
+        onPointerCancel={finishGestureDrawing}
+      />}
     </div>
   );
 }
@@ -310,6 +383,7 @@ function App() {
   const [rightJoint, setRightJoint] = useState<JointType>("index_tip");
   const [activeHand, setActiveHand] = useState<HandSide>("left");
   const [motionProperty, setMotionProperty] = useState("position");
+  const [drawnGesturePath, setDrawnGesturePath] = useState<GesturePoint[]>([]);
   const scale = 1;
   const smoothing = 40;
   const sensitivity = 55;
@@ -387,14 +461,14 @@ function App() {
 
   const gestureDraft = useMemo<GestureData>(() => ({
     [activeHand === "left" ? "leftHand" : "rightHand"]: {
-      pathPoints: [
+      pathPoints: drawnGesturePath.length >= 2 ? drawnGesturePath : [
         { x: 0.28, y: 0.78, t: 0 },
         { x: 0.46 * scale, y: 0.48, t: Math.round(Math.max(1, recordSeconds) * 500) },
         { x: Math.min(0.92, 0.68 * scale), y: 0.18, t: Math.round(Math.max(1, recordSeconds) * 1000) },
       ],
       speedProfile: [smoothing / 100, sensitivity / 100, 0.6],
-    }, durationMs: Math.round(Math.max(1, recordSeconds) * 1000),
-  }), [activeHand, recordSeconds, scale, sensitivity, smoothing]);
+    }, durationMs: drawnGesturePath.length >= 2 ? Math.max(1, drawnGesturePath[drawnGesturePath.length - 1].t) : Math.round(Math.max(1, recordSeconds) * 1000),
+  }), [activeHand, drawnGesturePath, recordSeconds, scale, sensitivity, smoothing]);
 
   const submitGeneration = async (mode: JobMode) => {
     if (!session) return;
@@ -486,7 +560,7 @@ function App() {
           <section className="panel initial-panel"><h2>INITIAL MOTION INTENT</h2><textarea aria-label="Initial motion intent" value={intent} onChange={(event) => setIntent(event.target.value)} /><button className="primary wide" disabled={!intent.trim() || actualBusy} onClick={() => void submitGeneration("initial")}>{actualBusy && lastMode === "initial" ? "Generating…" : activeVersion ? "Regenerate Motion" : "Generate Initial Motion"}</button>{renderStatus()}</section>
         </div>
         <div className="create-center">
-          <section className="panel preview-panel"><div className="panel-title-row"><h2>MOTION PREVIEW</h2></div><MotionStage reference={reference} mode="create" playing={playing} time={time} fitView={false} showObjects={false} showPath={false} previewUrl={currentVersion?.outputUrl} previewType={currentVersion?.outputType} /><PlaybackControls time={time} setTime={setTime} playing={playing} setPlaying={setPlaying} /></section>
+          <section className="panel preview-panel"><div className="panel-title-row"><h2>MOTION PREVIEW</h2></div><MotionStage reference={reference} referencePreviewUrl={referencePreviewUrl} mode="create" playing={playing} time={time} fitView={false} showObjects={false} showPath={false} previewUrl={currentVersion?.outputUrl} previewType={currentVersion?.outputType} /><PlaybackControls time={time} setTime={setTime} playing={playing} setPlaying={setPlaying} /></section>
           <div className="create-lower">
             <section className="panel segment-panel"><h2>SEGMENT SELECTION</h2><div className="time-ruler">{Array.from({ length: 9 }, (_, index) => <span key={index}>00:0{index}</span>)}</div><div className="thumbnail-track">{Array.from({ length: 10 }, (_, index) => <button key={index} aria-label={`Select segment near ${index + 1} seconds`} onClick={() => { const start = Math.min(6.1, index * 0.65); setSegment({ start, end: Number((start + 2.7).toFixed(2)), duration: 2.7 }); setTime(start); }}><ReferenceArtwork variant={reference} compact /></button>)}{segment && <div className="selected-range" style={{ left: `${segment.start / TOTAL_DURATION * 100}%`, width: `${segment.duration / TOTAL_DURATION * 100}%` }}><b>{formatTime(segment.start)}</b><b>{formatTime(segment.end)}</b></div>}<div className="playhead" style={{ left: `${time / TOTAL_DURATION * 100}%` }} /></div><div className="range-controls"><label>Start<input aria-label="Segment start" type="range" min="0" max="7.7" step="0.1" value={segment?.start ?? 0} onChange={(event) => updateSegment("start", Number(event.target.value))} /></label><label>End<input aria-label="Segment end" type="range" min="0.2" max="8" step="0.1" value={segment?.end ?? 2.7} onChange={(event) => updateSegment("end", Number(event.target.value))} /></label></div></section>
             <section className="panel edit-entry"><h2>EDIT THIS SEGMENT</h2>{segment ? <div className="segment-summary"><strong>{formatTime(segment.start)} <span>–</span> {formatTime(segment.end)}</strong><small>({segment.duration.toFixed(2)}s)</small></div> : <p className="empty-hint">Select a segment to continue.</p>}<div className="edit-entry-grid"><button disabled={!segment || !activeVersion} onClick={() => navigate("text")}><Icon name="text" /><span><strong>Edit with Text</strong><small>Describe how motion should change.</small></span></button><button disabled={!segment || !activeVersion} onClick={() => navigate("motion")}><Icon name="motion" /><span><strong>Edit with Motion</strong><small>Perform and map the movement.</small></span></button></div></section>
@@ -496,12 +570,12 @@ function App() {
       </div>}
 
       {page === "text" && segment && <div className="edit-workspace text-workspace page-workspace">
-        <section className="panel focused-preview"><div className="panel-title-row"><h2>PREVIEW</h2><span className="version-pill">{textResultReady ? "Edited Version" : "Original"}</span></div><MotionStage reference={reference} mode="text" playing={playing} time={time} fitView={false} showObjects={false} showPath={false} previewUrl={currentVersion?.outputUrl} previewType={currentVersion?.outputType} /><PlaybackControls time={time} setTime={setTime} playing={playing} setPlaying={setPlaying} segment={segment} />{targetSelector}</section>
+        <section className="panel focused-preview"><div className="panel-title-row"><h2>PREVIEW</h2><span className="version-pill">{textResultReady ? "Edited Version" : "Original"}</span></div><MotionStage reference={reference} referencePreviewUrl={referencePreviewUrl} mode="text" playing={playing} time={time} fitView={false} showObjects={false} showPath={false} previewUrl={currentVersion?.outputUrl} previewType={currentVersion?.outputType} /><PlaybackControls time={time} setTime={setTime} playing={playing} setPlaying={setPlaying} segment={segment} />{targetSelector}</section>
         <aside className="panel instruction-panel"><h2>TEXT INSTRUCTION</h2><div className="textarea-wrap"><textarea aria-label="Text instruction" maxLength={500} value={instruction} onChange={(event) => setInstruction(event.target.value)} /><small>{instruction.length}/500</small></div>{renderStatus()}<div className="instruction-actions">{!textResultReady ? <button className="primary wide" disabled={!instruction.trim() || actualBusy || !activeVersion} onClick={() => void submitGeneration("text_edit")}>{actualBusy && lastMode === "text_edit" ? "Generating…" : "Generate Text Edit"}</button> : <><button className="wide" disabled={actualBusy} onClick={() => { setTextResultReady(false); void submitGeneration("text_edit"); }}>Try Another Version</button><button className="primary wide" onClick={() => { setToast("Text edit applied"); navigate("create"); }}>Apply to Segment</button></>}</div></aside>
       </div>}
 
       {page === "motion" && segment && <div className="edit-workspace motion-workspace page-workspace">
-        <section className="panel focused-preview motion-focused"><div className="panel-title-row"><h2>MOTION PREVIEW</h2><div className="preview-toolbar"><button className={showPath ? "active" : ""} onClick={() => setShowPath(!showPath)}>{showPath ? "Hide Paths" : "Show Paths"}</button></div></div><div className="motion-stage-wrap"><MotionStage reference={reference} mode="motion" playing={playing} time={time} fitView={false} showObjects showPath={showPath} target={selectedTarget} previewUrl={currentVersion?.outputUrl} previewType={currentVersion?.outputType} />{captureStatus === "calibrating" && <div className="countdown-overlay"><strong>{countdown}</strong><span>Hold your finger in a comfortable starting position</span></div>}{captureStatus === "recording" && <div className="recording-badge"><i /> REC {recordSeconds.toFixed(1)}s / {segment.duration.toFixed(1)}s</div>}</div><PlaybackControls time={time} setTime={setTime} playing={playing} setPlaying={setPlaying} segment={segment} />{targetSelector}{renderStatus()}</section>
+        <section className="panel focused-preview motion-focused"><div className="panel-title-row"><h2>MOTION PREVIEW</h2><div className="preview-toolbar"><button className={showPath ? "active" : ""} onClick={() => setShowPath(!showPath)}>{showPath ? "Hide Path" : "Show Path"}</button></div></div><div className="motion-stage-wrap"><MotionStage reference={reference} referencePreviewUrl={referencePreviewUrl} mode="motion" playing={playing} time={time} fitView={false} showObjects showPath={showPath} target={selectedTarget} previewUrl={currentVersion?.outputUrl} previewType={currentVersion?.outputType} gesturePath={drawnGesturePath} onGesturePathChange={setDrawnGesturePath} />{captureStatus === "calibrating" && <div className="countdown-overlay"><strong>{countdown}</strong><span>Hold your finger in a comfortable starting position</span></div>}{captureStatus === "recording" && <div className="recording-badge"><i /> REC {recordSeconds.toFixed(1)}s / {segment.duration.toFixed(1)}s</div>}</div><PlaybackControls time={time} setTime={setTime} playing={playing} setPlaying={setPlaying} segment={segment} />{targetSelector}{renderStatus()}</section>
         <aside className="panel mapping-inspector">
           <section><h2><span>1</span> CONTROL JOINT</h2><div className="hand-tabs"><button className={activeHand === "left" ? "active" : ""} onClick={() => setActiveHand("left")}>Left Hand</button><button className={activeHand === "right" ? "active" : ""} onClick={() => setActiveHand("right")}>Right Hand</button></div><div className="joint-grid">{(["index_tip", "wrist"] as JointType[]).map((joint) => { const current = activeHand === "left" ? leftJoint : rightJoint; return <button key={joint} className={current === joint ? "active" : ""} onClick={() => activeHand === "left" ? setLeftJoint(joint) : setRightJoint(joint)}><Icon name="tip" />{joint === "index_tip" ? "Index Tip" : "Wrist"}</button>; })}</div><button className="more-joints" onClick={() => setToast("More joints can be connected to a tracking model later")}>More Joints⌄</button></section>
           <section className="capture-preview-panel"><h2><span>2</span> LIVE INPUT</h2><div className="capture-preview-grid"><LiveCameraOverlay /><TrajectoryPreview status={captureStatus} scale={scale} smoothing={smoothing} /></div></section>
