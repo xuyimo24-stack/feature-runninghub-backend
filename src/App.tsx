@@ -5,14 +5,14 @@ import { useParticipantSession } from "./hooks/useParticipantSession";
 import { useProjectVersions } from "./hooks/useProjectVersions";
 import { JOB_STATUS_LABELS, type GestureData, type GesturePoint, type GetJobResponse, type JobMode, type MotionVersion } from "./types";
 import { createClientRequestId } from "./utils/create-client-request-id";
+import { AI_WORKFLOW_API_KEY_STORAGE } from "./utils/ai-workflow-api-key";
 import { exportProjectJson } from "./utils/export-project-json";
 
-type Page = "create" | "text" | "motion" | "versions";
+type Page = "create" | "text" | "motion" | "versions" | "settings";
 type ReferenceId = "paper" | "orb" | "ramp";
 type SubjectType = "camera" | "object" | "character";
 type HandSide = "left" | "right";
 type HandTrackingMode = HandSide | "both";
-type CaptureStatus = "ready_to_calibrate" | "calibrating" | "ready_to_record" | "recording" | "recorded";
 type GestureTracks = Partial<Record<HandSide, GesturePoint[][]>>;
 type TrackedHand = { side: HandSide; landmarks: HandLandmark[] };
 
@@ -143,11 +143,12 @@ function pageFromPath(pathname: string): Page {
   if (pathname.startsWith("/edit/text")) return "text";
   if (pathname.startsWith("/edit/motion")) return "motion";
   if (pathname.startsWith("/versions")) return "versions";
+  if (pathname.startsWith("/settings")) return "settings";
   return "create";
 }
 
 function pathForPage(page: Page) {
-  return page === "create" ? "/create" : page === "text" ? "/edit/text" : page === "motion" ? "/edit/motion" : "/versions";
+  return page === "create" ? "/create" : page === "text" ? "/edit/text" : page === "motion" ? "/edit/motion" : page === "versions" ? "/versions" : "/settings";
 }
 
 function formatTime(totalSeconds: number) {
@@ -158,7 +159,7 @@ function formatTime(totalSeconds: number) {
   return `${String(minutes).padStart(2, "0")}:${String(seconds).padStart(2, "0")}.${String(hundredths).padStart(2, "0")}`;
 }
 
-function Icon({ name }: { name: "brand" | "create" | "text" | "motion" | "versions" | "export" | "camera" | "object" | "tip" | "spark" }) {
+function Icon({ name }: { name: "brand" | "create" | "text" | "motion" | "versions" | "export" | "settings" | "camera" | "object" | "tip" | "spark" }) {
   const paths: Record<string, React.ReactNode> = {
     brand: <><path d="M5 19V10m5 9V5m5 14V8m4 11V3" /><path d="M5 10l5-3 5 2 4-6" /></>,
     create: <><path d="M3 11.5 12 4l9 7.5" /><path d="M5.5 10.5V20h13v-9.5M9 20v-6h6v6" /></>,
@@ -166,6 +167,7 @@ function Icon({ name }: { name: "brand" | "create" | "text" | "motion" | "versio
     motion: <><path d="M8 12V7.5a1.5 1.5 0 0 1 3 0V11m0-4.5a1.5 1.5 0 0 1 3 0V11m0-3a1.5 1.5 0 0 1 3 0v4m0-2a1.5 1.5 0 0 1 3 0v4c0 4-3 7-7 7h-1c-3 0-5-2-6-4l-2-4a1.7 1.7 0 0 1 3-1l1 1" /></>,
     versions: <><path d="M4 12a8 8 0 1 0 2.3-5.7L4 8.5" /><path d="M4 4v4.5h4.5M12 8v5l3 2" /></>,
     export: <><path d="M12 3v12m0-12 4 4m-4-4L8 7" /><path d="M5 13v7h14v-7" /></>,
+    settings: <><path d="M12 15.5a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7Z" /><path d="M19.4 15a1.8 1.8 0 0 0 .36 1.98l.04.04a2.1 2.1 0 0 1-2.97 2.97l-.04-.04a1.8 1.8 0 0 0-1.98-.36 1.8 1.8 0 0 0-1.09 1.65V21.3a2.1 2.1 0 0 1-4.2 0v-.06a1.8 1.8 0 0 0-1.09-1.65 1.8 1.8 0 0 0-1.98.36l-.04.04a2.1 2.1 0 0 1-2.97-2.97l.04-.04A1.8 1.8 0 0 0 3.8 15a1.8 1.8 0 0 0-1.65-1.09H2.1a2.1 2.1 0 0 1 0-4.2h.06A1.8 1.8 0 0 0 3.8 8.62a1.8 1.8 0 0 0-.36-1.98l-.04-.04a2.1 2.1 0 0 1 2.97-2.97l.04.04a1.8 1.8 0 0 0 1.98.36 1.8 1.8 0 0 0 1.09-1.65V2.1a2.1 2.1 0 0 1 4.2 0v.06a1.8 1.8 0 0 0 1.09 1.65 1.8 1.8 0 0 0 1.98-.36l.04-.04a2.1 2.1 0 0 1 2.97 2.97l-.04.04a1.8 1.8 0 0 0-.36 1.98 1.8 1.8 0 0 0 1.65 1.09h.06a2.1 2.1 0 0 1 0 4.2h-.06A1.8 1.8 0 0 0 19.4 15Z" /></>,
     camera: <><rect x="3" y="6" width="18" height="13" rx="2" /><path d="m8 6 1.5-2h5L16 6" /><circle cx="12" cy="12.5" r="3" /></>,
     object: <><path d="m12 3 8 4.5v9L12 21l-8-4.5v-9L12 3Z" /><path d="m4 7.5 8 4.5 8-4.5M12 12v9" /></>,
     tip: <><path d="M12 3v10" /><circle cx="12" cy="16.5" r="3.5" /></>,
@@ -188,53 +190,52 @@ function ReferenceArtwork({ variant, compact = false }: { variant: ReferenceId; 
   );
 }
 
+function ReferenceUploadPlaceholder() {
+  return <div className="reference-upload-placeholder" aria-label="Reference image pending upload"><Icon name="camera" /></div>;
+}
+
 function gesturePointsToPath(points: GesturePoint[] = [], width = 800, height = 430) {
   if (!points.length) return "";
   return points.map((point, index) => `${index === 0 ? "M" : "L"} ${point.x * width} ${point.y * height}`).join(" ");
 }
 
-function latestDrawableTrack(tracks: GesturePoint[][] = []) {
-  return [...tracks].reverse().find((track) => track.length >= 2);
+function isDisplayableOutput(outputUrl?: string) {
+  return Boolean(outputUrl && !outputUrl.startsWith("/mock/"));
 }
 
 function MotionStage({
-  reference,
   referencePreviewUrl,
   previewUrl,
   previewType,
   mode,
   playing,
-  time,
   fitView,
   showPath,
   gestureTracks = {},
   trackedHands = [],
+  pending = false,
 }: {
-  reference: ReferenceId;
   referencePreviewUrl?: string;
   previewUrl?: string;
   previewType?: string;
   mode: Page;
   playing: boolean;
-  time: number;
   fitView: boolean;
   showPath: boolean;
   gestureTracks?: GestureTracks;
   trackedHands?: TrackedHand[];
+  pending?: boolean;
 }) {
-  const progress = Math.min(1, time / TOTAL_DURATION);
   const imageOutput = previewType?.match(/image|gif|png|jpe?g|webp/i);
   const hasReferenceImage = Boolean(referencePreviewUrl);
-  const showGeneratedOutput = Boolean(previewUrl && !(mode === "motion" && referencePreviewUrl));
+  const showGeneratedOutput = Boolean(isDisplayableOutput(previewUrl) && !(mode === "motion" && referencePreviewUrl));
 
   return (
     <div className={`motion-stage mode-${mode} ${fitView ? "fit-view" : ""}`} data-testid="motion-stage">
       {showGeneratedOutput && (imageOutput ? <img className="generated-output" src={previewUrl} alt="Generated motion result" /> : <video className="generated-output" src={previewUrl} muted loop autoPlay={playing} />)}
+      {!showGeneratedOutput && pending && <div className="motion-pending-screen" />}
       {!showGeneratedOutput && <>
-        {hasReferenceImage ? <img className="stage-reference-image" src={referencePreviewUrl} alt="Uploaded reference" /> : <ReferenceArtwork variant={reference} />}
-        {!hasReferenceImage && <div className="stage-wash" style={{ transform: `translateX(${progress * 42 - 16}px)` }} />}
-        {!hasReferenceImage && <div className={`stage-subject stage-${reference} ${playing ? "is-playing" : ""}`} />}
-        {!hasReferenceImage && <div className={`stage-subject ghost ${playing ? "is-playing" : ""}`} />}
+        {!pending && hasReferenceImage && <img className="stage-reference-image" src={referencePreviewUrl} alt="Uploaded reference" />}
       </>}
       {(showPath || trackedHands.length > 0) && <svg className={`motion-path ${mode === "motion" ? "mapped" : ""}`} viewBox="0 0 800 430" aria-hidden="true">
         {trackedHands.map((hand) => <g key={hand.side} className={`stage-hand-skeleton ${hand.side}-hand-skeleton`}>
@@ -316,17 +317,18 @@ function SideNavigation({ page, hasSegment, navigate, onExport }: { page: Page; 
     <div className="nav-secondary">
       <button className={page === "versions" ? "active" : ""} onClick={() => navigate("versions")}><Icon name="versions" /><span>Versions</span></button>
       <button onClick={onExport}><Icon name="export" /><span>Export</span></button>
+      <button className={page === "settings" ? "active" : ""} onClick={() => navigate("settings")}><Icon name="settings" /><span>Setting</span></button>
     </div>
     <button className="help-button" title="Help">?</button>
   </nav>;
 }
 
 function TopBar({ page, segment, projectName, participant, navigate, onExport }: { page: Page; segment: SelectedSegment | null; projectName: string; participant: string; navigate: (page: Page) => void; onExport: () => void }) {
-  const title = page === "create" ? "Create" : page === "text" ? "Text Edit" : page === "motion" ? "Motion Edit" : "Versions";
+  const title = page === "create" ? "Create" : page === "text" ? "Text Edit" : page === "motion" ? "Motion Edit" : page === "versions" ? "Versions" : "Setting";
   return <header className="top-bar">
     <div className="page-heading"><h1>{title}</h1>{page === "create" ? <span>Build motion and select a segment</span> : page === "versions" ? <span>Compare, preview, and apply generated takes</span> : segment && <><i>•</i><span>Segment {formatTime(segment.start)} – {formatTime(segment.end)}</span></>}</div>
     <div className="top-actions">
-      {(page === "text" || page === "motion") && <button className="back-button" onClick={() => navigate("create")}>↩ Back to Create</button>}
+      {(page === "text" || page === "motion" || page === "settings") && <button className="back-button" onClick={() => navigate("create")}>↩ Back to Create</button>}
       <div className="project-name">{projectName}<span>⌄</span></div>
       <button className={page === "versions" ? "active" : ""} onClick={() => navigate("versions")}><Icon name="versions" /> Versions</button>
       <button onClick={onExport}><Icon name="export" /> Export</button>
@@ -491,17 +493,16 @@ function LiveCameraOverlay({
     <div className="camera-body">
       <video ref={videoRef} muted autoPlay playsInline />
       <canvas ref={canvasRef} className="hand-tracking-canvas" width="320" height="240" />
-      {cameraState !== "active" && <div className="camera-placeholder"><div className="camera-symbol"><Icon name="camera" /></div><button onClick={enableCamera} disabled={cameraState === "requesting"}>{cameraState === "requesting" ? "Requesting…" : cameraState === "denied" ? "Retry Camera" : "Enable Camera"}</button>{cameraState === "denied" && <small>Camera access is required for motion recording.</small>}</div>}
+      {cameraState !== "active" && <div className="camera-placeholder"><div className="camera-symbol"><Icon name="camera" /></div><button onClick={enableCamera} disabled={cameraState === "requesting"}>{cameraState === "requesting" ? "Requesting…" : cameraState === "denied" ? "Retry Camera" : "Enable Camera"}</button>{cameraState === "denied" && <small>Camera access is required for motion input.</small>}</div>}
       {cameraState === "active" ? <button className="camera-off-chip" type="button" onClick={disableCamera} aria-label="Turn off camera">×</button> : <span className="joint-chip">✦ Left hand</span>}
     </div>
   </aside>;
 }
 
-function TrajectoryPreview({ status, gestureTracks }: { status: CaptureStatus; scale: number; smoothing: number; gestureTracks: GestureTracks }) {
-  const isRecording = status === "recording";
+function TrajectoryPreview({ gestureTracks }: { gestureTracks: GestureTracks }) {
   const hasLivePath = Boolean(gestureTracks.left?.some((track) => track.length) || gestureTracks.right?.some((track) => track.length));
   return <aside className="trajectory-preview">
-    <div className="trajectory-title"><strong>TRAJECTORY PREVIEW</strong><span>{hasLivePath ? "LIVE" : isRecording ? "LIVE" : "READY"}</span></div>
+    <div className="trajectory-title"><strong>TRAJECTORY PREVIEW</strong><span>{hasLivePath ? "LIVE" : "READY"}</span></div>
     <div className="trajectory-canvas">
       <svg viewBox="0 0 180 120" aria-label="Input and mapped motion trajectory">
         <path className="trajectory-grid" d="M20 15V105M60 15V105M100 15V105M140 15V105M20 25H160M20 65H160M20 105H160" />
@@ -519,12 +520,13 @@ function TrajectoryPreview({ status, gestureTracks }: { status: CaptureStatus; s
   </aside>;
 }
 
-function VersionPreview({ version, reference }: { version: MotionVersion; reference: ReferenceId }) {
+function VersionPreview({ version }: { version: MotionVersion }) {
   const imageOutput = version.outputType.match(/image|gif|png|jpe?g|webp/i);
+  const showOutput = isDisplayableOutput(version.outputUrl);
   return <div className="version-preview" aria-label={`${version.title} preview`}>
-    {imageOutput ? <img src={version.outputUrl} alt={`${version.title} preview`} /> : <video src={version.outputUrl} muted autoPlay loop playsInline preload="metadata" />}
+    {showOutput && (imageOutput ? <img src={version.outputUrl} alt={`${version.title} preview`} /> : <video src={version.outputUrl} muted autoPlay loop playsInline preload="metadata" />)}
     <span>{version.sourceType === "initial" ? "Initial motion" : version.sourceType === "text_edit" ? "Text edit" : "Motion edit"}</span>
-    {!version.outputUrl && <ReferenceArtwork variant={reference} />}
+    {!showOutput && <div className="version-empty-preview" />}
   </div>;
 }
 
@@ -555,6 +557,8 @@ function App() {
   const [activeJobId, setActiveJobId] = useState<string | null>(null);
   const [jobError, setJobError] = useState<{ code: string; message: string } | null>(null);
   const [toast, setToast] = useState("");
+  const [aiWorkflowApiKey, setAiWorkflowApiKey] = useState(() => localStorage.getItem(AI_WORKFLOW_API_KEY_STORAGE) ?? "");
+  const [showApiKey, setShowApiKey] = useState(false);
   const [activeVersion, setActiveVersion] = useState("");
   const [versionSegments, setVersionSegments] = useState<Record<string, SelectedSegment>>(() => {
     try { return JSON.parse(sessionStorage.getItem("motionlab-version-segments") ?? "{}") as Record<string, SelectedSegment>; }
@@ -566,19 +570,15 @@ function App() {
   const [motionProperty, setMotionProperty] = useState("position");
   const [drawnGestureTracks, setDrawnGestureTracks] = useState<GestureTracks>({});
   const [trackedHands, setTrackedHands] = useState<TrackedHand[]>([]);
-  const scale = 1;
   const smoothing = 40;
   const sensitivity = 55;
-  const [captureStatus, setCaptureStatus] = useState<CaptureStatus>("ready_to_calibrate");
-  const [countdown, setCountdown] = useState(3);
-  const [recordSeconds, setRecordSeconds] = useState(0);
   const { versions, refresh: refreshVersions } = useProjectVersions(session?.project.id);
 
   const detectedSubjects = subjectsByReference[reference];
   const selectedTarget = detectedSubjects.find((subject) => subject.id === targetId) ?? detectedSubjects[1];
   const currentVersion = versions.find((version) => version.id === activeVersion);
   const navigate = useCallback((nextPage: Page) => {
-    if (nextPage !== "create" && !segment) { setToast("Select a segment before editing."); nextPage = "create"; }
+    if ((nextPage === "text" || nextPage === "motion") && !segment) { setToast("Select a segment before editing."); nextPage = "create"; }
     const nextPath = pathForPage(nextPage);
     if (window.location.pathname !== nextPath) window.history.pushState({}, "", nextPath);
     setPage(nextPage);
@@ -601,23 +601,6 @@ function App() {
     const id = window.setInterval(() => setTime((current) => current + 0.05 > end ? start : current + 0.05), 50);
     return () => window.clearInterval(id);
   }, [page, playing, segment]);
-  useEffect(() => {
-    if (captureStatus !== "calibrating") return undefined;
-    const id = window.setInterval(() => setCountdown((value) => {
-      if (value <= 1) { window.clearInterval(id); setCaptureStatus("ready_to_record"); setToast("Calibration complete"); return 3; }
-      return value - 1;
-    }), 700);
-    return () => window.clearInterval(id);
-  }, [captureStatus]);
-  useEffect(() => {
-    if (captureStatus !== "recording" || !segment) return undefined;
-    const id = window.setInterval(() => setRecordSeconds((value) => {
-      const next = Number((value + 0.1).toFixed(1));
-      if (next >= segment.duration) { window.clearInterval(id); setCaptureStatus("recorded"); return segment.duration; }
-      return next;
-    }), 100);
-    return () => window.clearInterval(id);
-  }, [captureStatus, segment]);
   useEffect(() => { if (!toast) return undefined; const id = window.setTimeout(() => setToast(""), 2400); return () => window.clearTimeout(id); }, [toast]);
 
   const onJobSettled = useCallback((result: GetJobResponse) => {
@@ -642,33 +625,22 @@ function App() {
   const statusLabel = jobResult ? JOB_STATUS_LABELS[jobResult.job.status] : "";
 
   const gestureDraft = useMemo<GestureData>(() => {
-    const fallbackPath: GesturePoint[] = [
-      { x: 0.28, y: 0.78, t: 0 },
-      { x: 0.46 * scale, y: 0.48, t: Math.round(Math.max(1, recordSeconds) * 500) },
-      { x: Math.min(0.92, 0.68 * scale), y: 0.18, t: Math.round(Math.max(1, recordSeconds) * 1000) },
-    ];
-    const leftPath = latestDrawableTrack(drawnGestureTracks.left);
-    const rightPath = latestDrawableTrack(drawnGestureTracks.right);
-    const draft: GestureData = { durationMs: Math.round(Math.max(1, recordSeconds) * 1000) };
-    if (leftPath && leftPath.length >= 2) draft.leftHand = { pathPoints: leftPath, speedProfile: [smoothing / 100, sensitivity / 100, 0.6] };
-    if (rightPath && rightPath.length >= 2) draft.rightHand = { pathPoints: rightPath, speedProfile: [smoothing / 100, sensitivity / 100, 0.6] };
-    if (!draft.leftHand && !draft.rightHand) {
-      if (trackingMode === "both") {
-        draft.leftHand = { pathPoints: fallbackPath, speedProfile: [smoothing / 100, sensitivity / 100, 0.6] };
-        draft.rightHand = { pathPoints: fallbackPath, speedProfile: [smoothing / 100, sensitivity / 100, 0.6] };
-      } else {
-        draft[trackingMode === "left" ? "leftHand" : "rightHand"] = { pathPoints: fallbackPath, speedProfile: [smoothing / 100, sensitivity / 100, 0.6] };
-      }
-    }
-    const endTimes = [leftPath?.[leftPath.length - 1]?.t, rightPath?.[rightPath.length - 1]?.t].filter((value): value is number => typeof value === "number");
+    const draftDurationMs = Math.round((segment?.duration ?? TOTAL_DURATION) * 1000);
+    const leftTracks = (drawnGestureTracks.left ?? []).filter((track) => track.length >= 2);
+    const rightTracks = (drawnGestureTracks.right ?? []).filter((track) => track.length >= 2);
+    const draft: GestureData = { durationMs: draftDurationMs };
+    if (leftTracks.length) draft.leftHand = { pathPoints: leftTracks[leftTracks.length - 1], pathSegments: leftTracks, speedProfile: [smoothing / 100, sensitivity / 100, 0.6] };
+    if (rightTracks.length) draft.rightHand = { pathPoints: rightTracks[rightTracks.length - 1], pathSegments: rightTracks, speedProfile: [smoothing / 100, sensitivity / 100, 0.6] };
+    const endTimes = [...leftTracks, ...rightTracks].map((track) => track[track.length - 1]?.t).filter((value): value is number => typeof value === "number");
     if (endTimes.length) draft.durationMs = Math.max(1, ...endTimes);
     return draft;
-  }, [drawnGestureTracks, recordSeconds, scale, sensitivity, smoothing, trackingMode]);
+  }, [drawnGestureTracks, segment?.duration, sensitivity, smoothing]);
 
   const submitGeneration = async (mode: JobMode) => {
     if (!session) return;
     if (!intent.trim()) { setJobError({ code: "BRIEF_REQUIRED", message: "请先填写动画意图。" }); return; }
     if (mode !== "initial" && !activeVersion) { setToast("Generate or select a base version first"); return; }
+    if (mode === "motion_edit" && !gestureDraft.leftHand && !gestureDraft.rightHand) { setToast("Pinch and draw a trajectory first."); return; }
     setJobError(null); setLastMode(mode); setSubmitting(true);
     try {
       let assetId = referenceAssetId ?? undefined;
@@ -715,6 +687,26 @@ function App() {
     setToast("Project exported");
   };
 
+  const saveAiWorkflowApiKey = () => {
+    const trimmedKey = aiWorkflowApiKey.trim();
+    if (!trimmedKey) {
+      localStorage.removeItem(AI_WORKFLOW_API_KEY_STORAGE);
+      setAiWorkflowApiKey("");
+      setToast("API key cleared");
+      return;
+    }
+    localStorage.setItem(AI_WORKFLOW_API_KEY_STORAGE, trimmedKey);
+    setAiWorkflowApiKey(trimmedKey);
+    setToast("API key saved");
+  };
+
+  const clearAiWorkflowApiKey = () => {
+    localStorage.removeItem(AI_WORKFLOW_API_KEY_STORAGE);
+    setAiWorkflowApiKey("");
+    setShowApiKey(false);
+    setToast("API key cleared");
+  };
+
   const segmentForVersion = (version: MotionVersion): SelectedSegment => versionSegments[version.id]
     ?? (version.sourceType === "initial"
       ? { start: 0, end: TOTAL_DURATION, duration: TOTAL_DURATION }
@@ -741,6 +733,7 @@ function App() {
   if (session === null) return <SessionGate onStart={startParticipantSession} error={sessionError} />;
 
   const renderStatus = () => <>{statusLabel && actualBusy && <div className="job-status"><span>{statusLabel}</span><button onClick={() => activeJobId && void api.cancelJob(activeJobId)}>Cancel</button></div>}{connectionError && <div className="connection-warning">连接暂时不稳定，前端会继续重试任务状态。</div>}{jobError && <div className="job-error"><div><strong>{jobError.message}</strong><small>Error {jobError.code}</small></div><button onClick={() => setJobError(null)}>Dismiss</button></div>}</>;
+  const hasGeneratedOutput = isDisplayableOutput(currentVersion?.outputUrl);
 
   return <main className="app-shell">
     <SideNavigation page={page} hasSegment={Boolean(segment)} navigate={navigate} onExport={exportState} />
@@ -752,16 +745,16 @@ function App() {
           <section className="panel reference-panel">
             <h2>REFERENCE</h2>
             <div className="segmented"><button className={referenceTab === "upload" ? "active" : ""} onClick={() => setReferenceTab("upload")}>Upload</button><button className={referenceTab === "presets" ? "active" : ""} onClick={() => setReferenceTab("presets")}>Presets</button></div>
-            {referencePreviewUrl ? <img className="reference-upload-preview" src={referencePreviewUrl} alt="Reference preview" /> : <ReferenceArtwork variant={reference} />}
+            {referencePreviewUrl ? <img className="reference-upload-preview" src={referencePreviewUrl} alt="Reference preview" /> : <ReferenceUploadPlaceholder />}
             {referenceTab === "presets" && <div className="reference-thumbs">{referencePresets.map((preset) => <button key={preset.id} className={reference === preset.id ? "active" : ""} title={preset.label} onClick={() => { setReference(preset.id); setTargetId(subjectsByReference[preset.id][1].id); setMotionProperty("position"); }}><ReferenceArtwork variant={preset.id} compact /></button>)}</div>}
             <label className="replace-image"><input type="file" accept="image/png,image/jpeg,image/webp" onChange={(event) => handleUpload(event.target.files?.[0])} /><Icon name="export" /> {uploadedFileName ? "Replace Image" : "Upload Reference"}</label>
           </section>
           <section className="panel initial-panel"><h2>INITIAL MOTION INTENT</h2><textarea aria-label="Initial motion intent" value={intent} onChange={(event) => setIntent(event.target.value)} /><button className="primary wide" disabled={!intent.trim() || actualBusy} onClick={() => void submitGeneration("initial")}>{actualBusy && lastMode === "initial" ? "Generating…" : activeVersion ? "Regenerate Motion" : "Generate Initial Motion"}</button>{renderStatus()}</section>
         </div>
         <div className="create-center">
-          <section ref={createPreviewRef} className="panel preview-panel"><div className="panel-title-row"><h2>MOTION PREVIEW</h2></div><MotionStage reference={reference} referencePreviewUrl={referencePreviewUrl} mode="create" playing={playing} time={time} fitView={false} showPath={false} previewUrl={currentVersion?.outputUrl} previewType={currentVersion?.outputType} /><PlaybackControls time={time} setTime={setTime} playing={playing} setPlaying={setPlaying} onFullscreen={() => toggleFullscreen(createPreviewRef.current)} /></section>
+          <section ref={createPreviewRef} className="panel preview-panel"><div className="panel-title-row"><h2>MOTION PREVIEW</h2></div><MotionStage referencePreviewUrl={referencePreviewUrl} mode="create" playing={playing} fitView={false} showPath={false} previewUrl={currentVersion?.outputUrl} previewType={currentVersion?.outputType} pending={!hasGeneratedOutput} /><PlaybackControls time={time} setTime={setTime} playing={playing} setPlaying={setPlaying} onFullscreen={() => toggleFullscreen(createPreviewRef.current)} /></section>
           <div className="create-lower">
-            <section className="panel segment-panel"><h2>SEGMENT SELECTION</h2><div className="time-ruler">{Array.from({ length: 9 }, (_, index) => <span key={index}>00:0{index}</span>)}</div><div className="thumbnail-track">{Array.from({ length: 10 }, (_, index) => <button key={index} aria-label={`Select segment near ${index + 1} seconds`} onClick={() => { const start = Math.min(6.1, index * 0.65); setSegment({ start, end: Number((start + 2.7).toFixed(2)), duration: 2.7 }); setTime(start); }}><ReferenceArtwork variant={reference} compact /></button>)}{segment && <div className="selected-range" style={{ left: `${segment.start / TOTAL_DURATION * 100}%`, width: `${segment.duration / TOTAL_DURATION * 100}%` }}><b>{formatTime(segment.start)}</b><b>{formatTime(segment.end)}</b></div>}<div className="playhead" style={{ left: `${time / TOTAL_DURATION * 100}%` }} /></div><div className="range-controls"><label>Start<input aria-label="Segment start" type="range" min="0" max="7.7" step="0.1" value={segment?.start ?? 0} onChange={(event) => updateSegment("start", Number(event.target.value))} /></label><label>End<input aria-label="Segment end" type="range" min="0.2" max="8" step="0.1" value={segment?.end ?? 2.7} onChange={(event) => updateSegment("end", Number(event.target.value))} /></label></div></section>
+            <section className="panel segment-panel"><h2>SEGMENT SELECTION</h2><div className="time-ruler">{Array.from({ length: 9 }, (_, index) => <span key={index}>00:0{index}</span>)}</div><div className="thumbnail-track">{Array.from({ length: 10 }, (_, index) => <button key={index} aria-label={`Select segment near ${index + 1} seconds`} onClick={() => { const start = Math.min(6.1, index * 0.65); setSegment({ start, end: Number((start + 2.7).toFixed(2)), duration: 2.7 }); setTime(start); }}><span className="thumbnail-pending" /></button>)}{segment && <div className="selected-range" style={{ left: `${segment.start / TOTAL_DURATION * 100}%`, width: `${segment.duration / TOTAL_DURATION * 100}%` }}><b>{formatTime(segment.start)}</b><b>{formatTime(segment.end)}</b></div>}<div className="playhead" style={{ left: `${time / TOTAL_DURATION * 100}%` }} /></div><div className="range-controls"><label>Start<input aria-label="Segment start" type="range" min="0" max="7.7" step="0.1" value={segment?.start ?? 0} onChange={(event) => updateSegment("start", Number(event.target.value))} /></label><label>End<input aria-label="Segment end" type="range" min="0.2" max="8" step="0.1" value={segment?.end ?? 2.7} onChange={(event) => updateSegment("end", Number(event.target.value))} /></label></div></section>
             <section className="panel edit-entry"><h2>EDIT THIS SEGMENT</h2>{segment ? <div className="segment-summary"><strong>{formatTime(segment.start)} <span>–</span> {formatTime(segment.end)}</strong><small>({segment.duration.toFixed(2)}s)</small></div> : <p className="empty-hint">Select a segment to continue.</p>}<div className="edit-entry-grid"><button disabled={!segment || !activeVersion} onClick={() => navigate("text")}><Icon name="text" /><span><strong>Edit with Text</strong><small>Describe how motion should change.</small></span></button><button disabled={!segment || !activeVersion} onClick={() => navigate("motion")}><Icon name="motion" /><span><strong>Edit with Motion</strong><small>Perform and map the movement.</small></span></button></div></section>
           </div>
         </div>
@@ -769,21 +762,21 @@ function App() {
       </div>}
 
       {page === "text" && segment && <div className="edit-workspace text-workspace page-workspace">
-        <section ref={textPreviewRef} className="panel focused-preview"><div className="panel-title-row"><h2>PREVIEW</h2><span className="version-pill">{textResultReady ? "Edited Version" : "Original"}</span></div><MotionStage reference={reference} referencePreviewUrl={referencePreviewUrl} mode="text" playing={playing} time={time} fitView={false} showPath={false} previewUrl={currentVersion?.outputUrl} previewType={currentVersion?.outputType} /><PlaybackControls time={time} setTime={setTime} playing={playing} setPlaying={setPlaying} segment={segment} onFullscreen={() => toggleFullscreen(textPreviewRef.current)} /></section>
+        <section ref={textPreviewRef} className="panel focused-preview"><div className="panel-title-row"><h2>PREVIEW</h2><span className="version-pill">{textResultReady ? "Edited Version" : "Original"}</span></div><MotionStage referencePreviewUrl={referencePreviewUrl} mode="text" playing={playing} fitView={false} showPath={false} previewUrl={currentVersion?.outputUrl} previewType={currentVersion?.outputType} /><PlaybackControls time={time} setTime={setTime} playing={playing} setPlaying={setPlaying} segment={segment} onFullscreen={() => toggleFullscreen(textPreviewRef.current)} /></section>
         <aside className="panel instruction-panel"><h2>TEXT INSTRUCTION</h2><div className="textarea-wrap"><textarea aria-label="Text instruction" maxLength={500} value={instruction} onChange={(event) => setInstruction(event.target.value)} /><small>{instruction.length}/500</small></div>{renderStatus()}<div className="instruction-actions">{!textResultReady ? <button className="primary wide" disabled={!instruction.trim() || actualBusy || !activeVersion} onClick={() => void submitGeneration("text_edit")}>{actualBusy && lastMode === "text_edit" ? "Generating…" : "Generate Text Edit"}</button> : <><button className="wide" disabled={actualBusy} onClick={() => { setTextResultReady(false); void submitGeneration("text_edit"); }}>Try Another Version</button><button className="primary wide" onClick={() => { setToast("Text edit applied"); navigate("create"); }}>Apply to Segment</button></>}</div></aside>
       </div>}
 
       {page === "motion" && segment && <div className="edit-workspace motion-workspace page-workspace">
-        <section ref={motionPreviewRef} className="panel focused-preview motion-focused"><div className="panel-title-row"><h2>MOTION PREVIEW</h2><div className="preview-toolbar"><button className={showPath ? "active" : ""} onClick={() => setShowPath(!showPath)}>{showPath ? "Hide Path" : "Show Path"}</button></div></div><div className="motion-stage-wrap"><MotionStage reference={reference} referencePreviewUrl={referencePreviewUrl} mode="motion" playing={playing} time={time} fitView={false} showPath={showPath} previewUrl={currentVersion?.outputUrl} previewType={currentVersion?.outputType} gestureTracks={drawnGestureTracks} trackedHands={trackedHands} />{captureStatus === "calibrating" && <div className="countdown-overlay"><strong>{countdown}</strong><span>Hold your finger in a comfortable starting position</span></div>}{captureStatus === "recording" && <div className="recording-badge"><i /> REC {recordSeconds.toFixed(1)}s / {segment.duration.toFixed(1)}s</div>}</div><PlaybackControls time={time} setTime={setTime} playing={playing} setPlaying={setPlaying} segment={segment} onFullscreen={() => toggleFullscreen(motionPreviewRef.current)} />{renderStatus()}</section>
+        <section ref={motionPreviewRef} className="panel focused-preview motion-focused"><div className="panel-title-row"><h2>MOTION PREVIEW</h2><div className="preview-toolbar"><button className={showPath ? "active" : ""} onClick={() => setShowPath(!showPath)}>{showPath ? "Hide Path" : "Show Path"}</button></div></div><div className="motion-stage-wrap"><MotionStage referencePreviewUrl={referencePreviewUrl} mode="motion" playing={playing} fitView={false} showPath={showPath} previewUrl={currentVersion?.outputUrl} previewType={currentVersion?.outputType} gestureTracks={drawnGestureTracks} trackedHands={trackedHands} /></div><PlaybackControls time={time} setTime={setTime} playing={playing} setPlaying={setPlaying} segment={segment} onFullscreen={() => toggleFullscreen(motionPreviewRef.current)} />{renderStatus()}</section>
         <aside className="panel mapping-inspector">
           <section><h2><span>1</span> CONTROL HAND</h2><div className="hand-mode-grid">{([
             ["left", "Left Hand"],
             ["right", "Right Hand"],
             ["both", "Both Hands"],
           ] as Array<[HandTrackingMode, string]>).map(([mode, label]) => <button key={mode} className={trackingMode === mode ? "active" : ""} onClick={() => { setTrackingMode(mode); setDrawnGestureTracks({}); setTrackedHands([]); }}>{label}</button>)}</div></section>
-          <section className="capture-preview-panel"><h2><span>2</span> LIVE INPUT</h2><div className="capture-preview-grid"><LiveCameraOverlay trackingMode={trackingMode} onGestureTracksChange={setDrawnGestureTracks} onTrackedHandsChange={setTrackedHands} /><TrajectoryPreview status={captureStatus} scale={scale} smoothing={smoothing} gestureTracks={drawnGestureTracks} /></div></section>
+          <section className="capture-preview-panel"><h2><span>2</span> LIVE INPUT</h2><div className="capture-preview-grid"><LiveCameraOverlay trackingMode={trackingMode} onGestureTracksChange={setDrawnGestureTracks} onTrackedHandsChange={setTrackedHands} /><TrajectoryPreview gestureTracks={drawnGestureTracks} /></div></section>
           <section><h2><span>3</span> MOTION PROPERTY</h2><select aria-label="Motion property" value={motionProperty} onChange={(event) => setMotionProperty(event.target.value)}>{propertyOptions[selectedTarget.type].map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}</select></section>
-          <div className="capture-actions">{captureStatus === "ready_to_calibrate" && <><button onClick={() => { setCountdown(3); setCaptureStatus("calibrating"); }}>◉ Calibrate</button><button className="record-button" disabled>Start Recording</button></>}{captureStatus === "calibrating" && <button className="wide" disabled>Calibrating…</button>}{captureStatus === "ready_to_record" && <><button onClick={() => { setCountdown(3); setCaptureStatus("calibrating"); }}>Recalibrate</button><button className="record-button" onClick={() => { setRecordSeconds(0); setCaptureStatus("recording"); }}>Start Recording</button></>}{captureStatus === "recording" && <button className="record-button wide" onClick={() => setCaptureStatus("recorded")}>Stop Recording</button>}{captureStatus === "recorded" && <><button onClick={() => { setRecordSeconds(0); setCaptureStatus("ready_to_record"); }}>Retake</button><button className="primary" disabled={actualBusy || !activeVersion} onClick={() => void submitGeneration("motion_edit")}>{actualBusy ? "Applying…" : "Apply Motion"}</button></>}</div>
+          <div className="capture-actions"><button className="primary wide" disabled={actualBusy || !activeVersion} onClick={() => void submitGeneration("motion_edit")}>{actualBusy ? "Generating…" : "Generate"}</button></div>
         </aside>
       </div>}
 
@@ -793,13 +786,33 @@ function App() {
           const versionSegment = segmentForVersion(version);
           const isActive = version.id === activeVersion;
           return <article className={`version-card ${isActive ? "active" : ""}`} key={version.id}>
-            <VersionPreview version={version} reference={reference} />
+            <VersionPreview version={version} />
             <div className="version-card-heading"><span>V{versions.length - index}</span><div><strong>{version.title}</strong><small>{version.sourceType === "initial" ? "Initial Motion" : version.sourceType === "text_edit" ? "Text Edit" : "Motion Edit"}</small></div>{isActive && <em>Active</em>}</div>
             <div className="version-segment"><span>SEGMENT</span><strong>{formatTime(versionSegment.start)} – {formatTime(versionSegment.end)}</strong><small>{versionSegment.duration.toFixed(2)}s</small></div>
             <p className="version-description">{version.instruction || version.brief || "Generated motion take"}</p>
             <div className="version-card-actions"><button onClick={() => { setActiveVersion(version.id); setToast(`V${versions.length - index} selected for preview`); }}>Preview</button><button className="primary" onClick={() => applyVersionToSegment(version)}>Apply to Segment</button></div>
           </article>;
         })}</div> : <div className="empty-versions panel"><Icon name="versions" /><h2>No versions yet</h2><p>Generate an initial motion in Create to begin comparing versions.</p><button className="primary" onClick={() => navigate("create")}>Go to Create</button></div>}
+      </section>}
+
+      {page === "settings" && <section className="settings-workspace page-workspace">
+        <section className="panel settings-panel">
+          <div className="settings-heading">
+            <h2>AI WORKFLOW API</h2>
+            <p>Set the API key for the generation workflow.</p>
+          </div>
+          <label className="settings-field">
+            <span>API Key</span>
+            <div className="api-key-row">
+              <input aria-label="AI workflow API key" type={showApiKey ? "text" : "password"} value={aiWorkflowApiKey} onChange={(event) => setAiWorkflowApiKey(event.target.value)} placeholder="Paste API key" autoComplete="off" spellCheck={false} />
+              <button type="button" onClick={() => setShowApiKey((visible) => !visible)}>{showApiKey ? "Hide" : "Show"}</button>
+            </div>
+          </label>
+          <div className="settings-actions">
+            <button className="primary" onClick={saveAiWorkflowApiKey}>Save Key</button>
+            <button onClick={clearAiWorkflowApiKey} disabled={!aiWorkflowApiKey}>Clear</button>
+          </div>
+        </section>
       </section>}
     </section>
     {toast && <div className="toast" role="status">{toast}</div>}

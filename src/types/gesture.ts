@@ -9,6 +9,7 @@ export interface GesturePoint {
 
 export interface HandGesture {
   pathPoints: GesturePoint[];
+  pathSegments?: GesturePoint[][];
   speedProfile?: number[];
 }
 

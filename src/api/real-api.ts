@@ -1,4 +1,5 @@
 import type { ApiService, MotionVersion, UploadedAsset } from "../types";
+import { getAiWorkflowApiKey } from "../utils/ai-workflow-api-key";
 import { apiRequest, resolveApiUrl } from "./client";
 
 const normalizeVersion = (version: MotionVersion): MotionVersion => ({
@@ -27,7 +28,12 @@ export const realApi: ApiService = {
     return { asset: normalizeAsset(response.asset) };
   },
   createJob(input) {
-    return apiRequest("/api/jobs", { method: "POST", body: JSON.stringify(input) });
+    const apiKey = getAiWorkflowApiKey();
+    return apiRequest("/api/jobs", {
+      method: "POST",
+      headers: apiKey ? { "x-runninghub-api-key": apiKey } : undefined,
+      body: JSON.stringify(input),
+    });
   },
   async getJob(jobId, options) {
     const response = await apiRequest<Awaited<ReturnType<ApiService["getJob"]>>>(`/api/jobs/${encodeURIComponent(jobId)}`, { signal: options?.signal });
