@@ -423,9 +423,9 @@ function App() {
 
   const handleUpload = (file?: File) => {
     if (!file) return;
-    const allowedTypes = new Set(["image/png", "image/jpeg", "image/webp", "video/mp4", "video/webm"]);
+    const allowedTypes = new Set(["image/png", "image/jpeg", "image/webp"]);
     const maxMb = Number(import.meta.env.VITE_MAX_UPLOAD_SIZE_MB ?? 30);
-    if (!allowedTypes.has(file.type)) { setToast("仅支持 PNG、JPEG、WebP、MP4 或 WebM 文件。"); return; }
+    if (!allowedTypes.has(file.type)) { setToast("Reference 仅支持 PNG、JPEG 或 WebP 图片。"); return; }
     if (file.size > maxMb * 1024 * 1024) { setToast(`文件超过 ${maxMb} MB 的前端预检查限制。`); return; }
     if (referencePreviewUrl) URL.revokeObjectURL(referencePreviewUrl);
     setReferencePreviewUrl(URL.createObjectURL(file)); setPendingFile(file); setReferenceAssetId(null); setUploadedFileName(file.name); setToast("Reference ready");
@@ -479,9 +479,9 @@ function App() {
           <section className="panel reference-panel">
             <h2>REFERENCE</h2>
             <div className="segmented"><button className={referenceTab === "upload" ? "active" : ""} onClick={() => setReferenceTab("upload")}>Upload</button><button className={referenceTab === "presets" ? "active" : ""} onClick={() => setReferenceTab("presets")}>Presets</button></div>
-            {referencePreviewUrl ? (pendingFile?.type.startsWith("video/") ? <video className="reference-upload-preview" src={referencePreviewUrl} controls /> : <img className="reference-upload-preview" src={referencePreviewUrl} alt="Reference preview" />) : <ReferenceArtwork variant={reference} />}
+            {referencePreviewUrl ? <img className="reference-upload-preview" src={referencePreviewUrl} alt="Reference preview" /> : <ReferenceArtwork variant={reference} />}
             {referenceTab === "presets" && <div className="reference-thumbs">{referencePresets.map((preset) => <button key={preset.id} className={reference === preset.id ? "active" : ""} title={preset.label} onClick={() => { setReference(preset.id); setTargetId(subjectsByReference[preset.id][1].id); setMotionProperty("position"); }}><ReferenceArtwork variant={preset.id} compact /></button>)}</div>}
-            <label className="replace-image"><input type="file" accept="image/png,image/jpeg,image/webp,video/mp4,video/webm" onChange={(event) => handleUpload(event.target.files?.[0])} /><Icon name="export" /> {uploadedFileName ? "Replace Image" : "Upload Reference"}</label>
+            <label className="replace-image"><input type="file" accept="image/png,image/jpeg,image/webp" onChange={(event) => handleUpload(event.target.files?.[0])} /><Icon name="export" /> {uploadedFileName ? "Replace Image" : "Upload Reference"}</label>
           </section>
           <section className="panel initial-panel"><h2>INITIAL MOTION INTENT</h2><textarea aria-label="Initial motion intent" value={intent} onChange={(event) => setIntent(event.target.value)} /><button className="primary wide" disabled={!intent.trim() || actualBusy} onClick={() => void submitGeneration("initial")}>{actualBusy && lastMode === "initial" ? "Generating…" : activeVersion ? "Regenerate Motion" : "Generate Initial Motion"}</button>{renderStatus()}</section>
         </div>
