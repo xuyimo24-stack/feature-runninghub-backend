@@ -273,10 +273,11 @@ h3 { font-size: 11px; font-weight: 800; }
 .camera-placeholder { position: absolute; inset: 0; display: grid; place-items: center; align-content: center; gap: 5px; background: #d8ddda; }
 .camera-placeholder button { position: relative; z-index: 2; min-height: 25px; padding: 3px 7px; background: rgba(255,255,255,.88); font-size: 8px; }
 .camera-placeholder small { max-width: 150px; color: var(--muted); font-size: 7px; text-align: center; }
-.demo-hand { position: absolute; top: 17px; left: calc(50% - 29px); width: 58px; height: 78px; border: 2px solid rgba(26,132,123,.55); border-radius: 40% 40% 45% 45%; transform: rotate(-12deg); }
-.demo-hand i { position: absolute; bottom: 52px; width: 5px; border-radius: 999px; background: var(--teal-dark); transform-origin: bottom; }
-.demo-hand i:nth-child(1) { left: 4px; height: 33px; transform: rotate(-26deg); }.demo-hand i:nth-child(2) { left: 15px; height: 46px; transform: rotate(-9deg); }.demo-hand i:nth-child(3) { left: 27px; height: 51px; }.demo-hand i:nth-child(4) { left: 39px; height: 44px; transform: rotate(8deg); }.demo-hand i:nth-child(5) { left: 49px; height: 32px; transform: rotate(20deg); }
+.camera-symbol { display: grid; place-items: center; width: 58px; height: 42px; border: 2px solid rgba(26,132,123,.42); border-radius: 8px; color: rgba(12,91,86,.72); background: rgba(255,255,255,.18); }
+.camera-symbol .icon { width: 28px; height: 28px; stroke-width: 1.5; }
 .joint-chip { position: absolute; right: 6px; bottom: 5px; padding: 3px 5px; border-radius: 3px; background: rgba(255,255,255,.84); color: var(--teal-dark); font-size: 7px; }
+.camera-off-chip { position: absolute; right: 6px; bottom: 5px; display: flex; align-items: center; justify-content: center; width: 22px; height: 22px; min-width: 22px; min-height: 22px; padding: 0 0 1px; border-radius: 999px; border-color: rgba(255,255,255,.72); background: rgba(255,255,255,.88); color: var(--teal-dark); font-size: 16px; line-height: 16px; font-weight: 900; text-align: center; }
+.camera-off-chip:hover { background: #fff; color: var(--danger); }
 .countdown-overlay { position: absolute; z-index: 15; inset: 0; display: grid; place-items: center; align-content: center; gap: 10px; background: rgba(31,52,64,.66); color: #fff; }
 .countdown-overlay strong { font-size: 60px; }.countdown-overlay span { font-size: 12px; }
 .recording-badge { position: absolute; z-index: 14; top: 12px; right: 12px; padding: 6px 8px; border-radius: 4px; background: rgba(31,52,64,.78); color: #fff; font-size: 9px; font-weight: 800; }

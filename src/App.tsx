@@ -304,6 +304,12 @@ function LiveCameraOverlay() {
   const streamRef = useRef<MediaStream | null>(null);
   const [cameraState, setCameraState] = useState<"idle" | "requesting" | "active" | "denied">("idle");
   useEffect(() => () => streamRef.current?.getTracks().forEach((track) => track.stop()), []);
+  const disableCamera = () => {
+    streamRef.current?.getTracks().forEach((track) => track.stop());
+    streamRef.current = null;
+    if (videoRef.current) videoRef.current.srcObject = null;
+    setCameraState("idle");
+  };
   const enableCamera = async () => {
     setCameraState("requesting");
     try {
@@ -317,8 +323,8 @@ function LiveCameraOverlay() {
     <div className="live-camera-title"><strong>LIVE CAMERA</strong><span>⌗</span></div>
     <div className="camera-body">
       <video ref={videoRef} muted autoPlay playsInline />
-      {cameraState !== "active" && <div className="camera-placeholder"><div className="demo-hand"><i /><i /><i /><i /><i /></div><button onClick={enableCamera} disabled={cameraState === "requesting"}>{cameraState === "requesting" ? "Requesting…" : cameraState === "denied" ? "Retry Camera" : "Enable Camera"}</button>{cameraState === "denied" && <small>Camera access is required for motion recording.</small>}</div>}
-      <span className="joint-chip">✦ Left hand</span>
+      {cameraState !== "active" && <div className="camera-placeholder"><div className="camera-symbol"><Icon name="camera" /></div><button onClick={enableCamera} disabled={cameraState === "requesting"}>{cameraState === "requesting" ? "Requesting…" : cameraState === "denied" ? "Retry Camera" : "Enable Camera"}</button>{cameraState === "denied" && <small>Camera access is required for motion recording.</small>}</div>}
+      {cameraState === "active" ? <button className="camera-off-chip" type="button" onClick={disableCamera} aria-label="Turn off camera">×</button> : <span className="joint-chip">✦ Left hand</span>}
     </div>
   </aside>;
 }
