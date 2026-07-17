@@ -11,6 +11,7 @@ const storageDir = resolve(backendDir, "storage");
 const assetDir = resolve(storageDir, "assets");
 const outputDir = resolve(storageDir, "outputs");
 const eventsPath = resolve(storageDir, "events.ndjson");
+const statePath = resolve(storageDir, "state.json");
 
 const config = {
   port: Number(process.env.PORT || 3000),
@@ -29,6 +30,28 @@ const jobs = new Map();
 const versions = new Map();
 const events = [];
 const requestToJob = new Map();
+
+async function loadState() {
+  try {
+    const state = JSON.parse(await readFile(statePath, "utf8"));
+    for (const [id, session] of state.sessions || []) sessions.set(id, session);
+    for (const [id, asset] of state.assets || []) assets.set(id, asset);
+    for (const [id, job] of state.jobs || []) jobs.set(id, job);
+    for (const [id, version] of state.versions || []) versions.set(id, version);
+  } catch {
+    // First run or partial local state is fine for this prototype.
+  }
+}
+
+async function saveState() {
+  await mkdir(storageDir, { recursive: true });
+  await writeFile(statePath, JSON.stringify({
+    sessions: [...sessions.entries()],
+    assets: [...assets.entries()],
+    jobs: [...jobs.entries()],
+    versions: [...versions.entries()],
+  }, null, 2));
+}
 
 function nowIso() {
   return new Date().toISOString();
@@ -120,6 +143,20 @@ function requireSession(req, res) {
   return session;
 }
 
+function ensureProjectSession(projectId) {
+  if (!projectId) return null;
+  const existing = [...sessions.values()].find((session) => session.project.id === projectId);
+  if (existing) return existing;
+  const code = String(projectId).replace(/^project_/, "") || "local";
+  const session = {
+    participant: { id: `participant_${code}`, code },
+    project: { id: projectId, title: "Study Project" },
+  };
+  sessions.set(makeId("session"), session);
+  void saveState();
+  return session;
+}
+
 function apiKeyFromRequest(req) {
   return String(req.headers["x-runninghub-api-key"] || config.runningHubApiKey || "").trim();
 }
@@ -151,6 +188,7 @@ function mimeFromFileName(fileName, fallback = "application/octet-stream") {
 
 function setJobStatus(job, status, patch = {}) {
   Object.assign(job, { status, ...patch });
+  void saveState();
 }
 
 function titleForMode(input) {
@@ -249,7 +287,14 @@ function gestureToWanMoveSpline(gesture) {
 }
 
 function runningHubError(result, fallback) {
-  return result?.errorMessage || result?.failedReason?.message || result?.msg || result?.message || fallback;
+  const raw = result?.errorMessage || result?.failedReason?.message || result?.msg || result?.message || fallback;
+  if (String(raw).includes("WORKFLOW_NOT_SAVED_OR_NOT_RUNNING")) {
+    return "RunningHub workflow 还没有保存或处于可运行状态。请在 RunningHub 打开这个 workflow，保存并手动运行成功一次后，再回到这里点击 Generate。";
+  }
+  if (/node|field|字段|节点/i.test(String(raw))) {
+    return `${raw}。如果这是 prompt 字段报错，请把 RunningHub 里正向/负向 prompt 的节点 ID 和字段名发给我，我会帮你对齐到网页 Setting。`;
+  }
+  return raw;
 }
 
 async function runningHubJson(path, body, apiKey) {
@@ -282,7 +327,17 @@ async function uploadRunningHubImage(asset, apiKey) {
   return result.data.fileName;
 }
 
-async function runRunningHub(input, apiKey) {
+async function downloadRunningHubOutput(url, job) {
+  const response = await fetch(url);
+  if (!response.ok) throw new Error(`RunningHub 视频下载失败：${response.status}`);
+  const contentType = response.headers.get("content-type") || "video/mp4";
+  const outputName = `${job.id}${extensionFromMime(contentType, ".mp4")}`;
+  const target = resolve(outputDir, outputName);
+  await writeFile(target, Buffer.from(await response.arrayBuffer()));
+  return mediaUrl("outputs", outputName);
+}
+
+async function runRunningHub(input, apiKey, job) {
   if (!apiKey) throw new Error("请先在 Setting 中填写 RunningHub API Key。");
   if (!input.referenceAssetId) throw new Error("RunningHub Wan-Move 需要先上传 reference 图片。");
   const asset = assets.get(input.referenceAssetId);
@@ -290,16 +345,21 @@ async function runRunningHub(input, apiKey) {
   const uploadedImage = await uploadRunningHubImage(asset, apiKey);
   const spline = gestureToWanMoveSpline(input.gesture);
   const prompt = [input.brief, input.instruction].filter(Boolean).join("\n");
+  const negativePrompt = String(input.negativePrompt || "").trim();
+  const nodeInfoList = [
+    { nodeId: "58", fieldName: "image", fieldValue: uploadedImage },
+    { nodeId: "16", fieldName: "positive_prompt", fieldValue: prompt },
+    ...(negativePrompt ? [
+      { nodeId: "16", fieldName: "negative_prompt", fieldValue: negativePrompt },
+    ] : []),
+    { nodeId: "77", fieldName: "points_store", fieldValue: spline.pointsStore },
+    { nodeId: "77", fieldName: "coordinates", fieldValue: spline.coordinates },
+  ];
   const createResult = await runningHubJson("/task/openapi/create", {
     apiKey,
     workflowId: config.runningHubWorkflowId,
     instanceType: config.runningHubInstanceType,
-    nodeInfoList: [
-      { nodeId: "58", fieldName: "image", fieldValue: uploadedImage },
-      { nodeId: "16", fieldName: "positive_prompt", fieldValue: prompt },
-      { nodeId: "77", fieldName: "points_store", fieldValue: spline.pointsStore },
-      { nodeId: "77", fieldName: "coordinates", fieldValue: spline.coordinates },
-    ],
+    nodeInfoList,
   }, apiKey);
   const taskId = createResult?.data?.taskId || createResult?.taskId;
   if (!taskId) throw new Error(runningHubError(createResult, "RunningHub 没有返回任务 ID。"));
@@ -315,7 +375,7 @@ async function runRunningHub(input, apiKey) {
       const videos = results.filter((item) => item?.url && /video|mp4|mov|webm/i.test(String(item.outputType || item.url)));
       const preferred = videos.find((item) => String(item.nodeId || "") === "92") || videos.at(-1);
       if (!preferred?.url) throw new Error("RunningHub 任务完成，但没有返回视频。");
-      return preferred.url;
+      return downloadRunningHubOutput(preferred.url, job);
     }
   }
   throw new Error("RunningHub 生成超过 35 分钟，已停止等待。");
@@ -329,7 +389,7 @@ async function runJob(job, input, apiKey) {
     await new Promise((resolveTimer) => setTimeout(resolveTimer, 500));
     setJobStatus(job, "RUNNING", { queuePosition: null });
 
-    const outputUrl = config.useMockGeneration || input.mode !== "motion_edit" ? await createMockOutput(input, job) : await runRunningHub(input, apiKey);
+    const outputUrl = config.useMockGeneration || input.mode !== "motion_edit" ? await createMockOutput(input, job) : await runRunningHub(input, apiKey, job);
 
     setJobStatus(job, "PROCESSING_OUTPUT");
     await new Promise((resolveTimer) => setTimeout(resolveTimer, 300));
@@ -356,6 +416,7 @@ async function handleApi(req, res, pathname) {
       project: { id: `project_${code}`, title: "Study Project" },
     };
     sessions.set(sessionId, session);
+    await saveState();
     return json(res, 200, session, {
       "set-cookie": `motion_session=${encodeURIComponent(sessionId)}; HttpOnly; Path=/; SameSite=Lax`,
     });
@@ -368,11 +429,11 @@ async function handleApi(req, res, pathname) {
   }
 
   if (req.method === "POST" && pathname === "/api/assets") {
-    requireSession(req, res);
     const form = await readFormData(req);
     const file = form.get("file");
     const projectId = String(form.get("projectId") || "").trim();
     if (!file || typeof file === "string" || !projectId) return error(res, 400, "INVALID_ASSET_UPLOAD", "缺少上传文件或 projectId。");
+    ensureProjectSession(projectId);
     const mimeType = file.type || "application/octet-stream";
     const originalName = safeName(file.name, `asset${extensionFromMime(mimeType)}`);
     const id = makeId("asset");
@@ -381,6 +442,7 @@ async function handleApi(req, res, pathname) {
     await writeFile(localPath, Buffer.from(await file.arrayBuffer()));
     const asset = { id, projectId, originalName, mimeType, previewUrl: mediaUrl("assets", storedName), localPath, storedName };
     assets.set(id, asset);
+    await saveState();
     return json(res, 200, {
       asset: {
         id: asset.id,
@@ -393,9 +455,9 @@ async function handleApi(req, res, pathname) {
   }
 
   if (req.method === "POST" && pathname === "/api/jobs") {
-    requireSession(req, res);
     const input = await readJson(req);
     if (!input.clientRequestId || !input.projectId || !input.mode || !input.brief) return error(res, 400, "INVALID_JOB_INPUT", "创建任务缺少必要字段。");
+    ensureProjectSession(input.projectId);
     if (requestToJob.has(input.clientRequestId)) return json(res, 202, { job: jobs.get(requestToJob.get(input.clientRequestId)) });
     const job = {
       id: makeId("job"),
@@ -408,13 +470,13 @@ async function handleApi(req, res, pathname) {
     };
     jobs.set(job.id, job);
     requestToJob.set(input.clientRequestId, job.id);
+    await saveState();
     runJob(job, input, apiKeyFromRequest(req));
     return json(res, 202, { job });
   }
 
   const jobMatch = pathname.match(/^\/api\/jobs\/([^/]+)$/);
   if (req.method === "GET" && jobMatch) {
-    requireSession(req, res);
     const job = jobs.get(decodeURIComponent(jobMatch[1]));
     if (!job) return error(res, 404, "JOB_NOT_FOUND", "任务不存在。");
     return json(res, 200, { job, version: job.versionId ? versions.get(job.versionId) || null : null });
@@ -422,7 +484,6 @@ async function handleApi(req, res, pathname) {
 
   const cancelMatch = pathname.match(/^\/api\/jobs\/([^/]+)\/cancel$/);
   if (req.method === "POST" && cancelMatch) {
-    requireSession(req, res);
     const job = jobs.get(decodeURIComponent(cancelMatch[1]));
     if (!job) return error(res, 404, "JOB_NOT_FOUND", "任务不存在。");
     if (!["SUCCEEDED", "FAILED", "CANCELLED"].includes(job.status)) setJobStatus(job, "CANCELLED", { completedAt: nowIso(), queuePosition: null });
@@ -431,15 +492,15 @@ async function handleApi(req, res, pathname) {
 
   const versionsMatch = pathname.match(/^\/api\/projects\/([^/]+)\/versions$/);
   if (req.method === "GET" && versionsMatch) {
-    requireSession(req, res);
     const projectId = decodeURIComponent(versionsMatch[1]);
+    ensureProjectSession(projectId);
     const list = [...versions.values()].filter((version) => version.projectId === projectId).sort((a, b) => b.createdAt.localeCompare(a.createdAt));
     return json(res, 200, { versions: list });
   }
 
   if (req.method === "POST" && pathname === "/api/events") {
-    requireSession(req, res);
     const body = await readJson(req);
+    ensureProjectSession(String(body.projectId || "").trim());
     events.push({ ...body, createdAt: nowIso() });
     await writeFile(eventsPath, events.map((event) => JSON.stringify(event)).join("\n") + "\n");
     return json(res, 204, {});
@@ -476,6 +537,7 @@ async function handleRequest(req, res) {
 
 await mkdir(assetDir, { recursive: true });
 await mkdir(outputDir, { recursive: true });
+await loadState();
 
 createServer(handleRequest).listen(config.port, () => {
   console.log(`MotionLab backend listening on ${config.publicBaseUrl}`);

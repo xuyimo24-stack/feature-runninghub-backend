@@ -20,6 +20,7 @@ export interface CreateJobInput {
   brief: string;
   target?: string;
   instruction?: string;
+  negativePrompt?: string;
   gesture?: GestureData;
   referenceAssetId?: string;
   baseVersionId?: string | null;
