@@ -6,7 +6,6 @@ import { Readable } from "node:stream";
 import { fileURLToPath } from "node:url";
 
 const backendDir = resolve(fileURLToPath(new URL("..", import.meta.url)));
-const repoDir = resolve(backendDir, "..");
 const storageDir = resolve(backendDir, "storage");
 const assetDir = resolve(storageDir, "assets");
 const outputDir = resolve(storageDir, "outputs");
@@ -17,11 +16,13 @@ const config = {
   port: Number(process.env.PORT || 3000),
   publicBaseUrl: String(process.env.PUBLIC_BASE_URL || "http://localhost:3000").replace(/\/$/, ""),
   frontendOrigin: String(process.env.FRONTEND_ORIGIN || "http://localhost:5173"),
-  useMockGeneration: String(process.env.USE_MOCK_GENERATION || "false") !== "false",
   runningHubBaseUrl: String(process.env.RUNNINGHUB_BASE_URL || "https://www.runninghub.cn").replace(/\/$/, ""),
   runningHubApiKey: String(process.env.RUNNINGHUB_API_KEY || "").trim(),
   runningHubWorkflowId: String(process.env.RUNNINGHUB_WAN_MOVE_WORKFLOW_ID || "2077744406492442626").trim(),
   runningHubInstanceType: String(process.env.RUNNINGHUB_INSTANCE_TYPE || "plus").trim(),
+  arkBaseUrl: String(process.env.ARK_BASE_URL || "https://ark.cn-beijing.volces.com").replace(/\/$/, ""),
+  arkApiKey: String(process.env.ARK_API_KEY || "").trim(),
+  seedanceModel: String(process.env.SEEDANCE_MODEL || "doubao-seedance-2-0-260128").trim(),
 };
 
 const sessions = new Map();
@@ -96,7 +97,7 @@ function applyCors(req, res) {
   }
   res.setHeader("access-control-allow-credentials", "true");
   res.setHeader("access-control-allow-methods", "GET,POST,OPTIONS");
-  res.setHeader("access-control-allow-headers", "content-type,x-client-request-id,x-runninghub-api-key");
+  res.setHeader("access-control-allow-headers", "content-type,x-client-request-id,x-runninghub-api-key,x-seedance-api-key");
 }
 
 function parseCookies(req) {
@@ -161,6 +162,10 @@ function apiKeyFromRequest(req) {
   return String(req.headers["x-runninghub-api-key"] || config.runningHubApiKey || "").trim();
 }
 
+function seedanceApiKeyFromRequest(req) {
+  return String(req.headers["x-seedance-api-key"] || config.arkApiKey || "").trim();
+}
+
 function mediaUrl(kind, fileName) {
   return `/media/${kind}/${encodeURIComponent(fileName)}`;
 }
@@ -201,7 +206,7 @@ function titleForMode(input) {
   return `${labels[input.mode] || "Motion"} - ${new Date().toLocaleTimeString("zh-CN", { hour12: false })}`;
 }
 
-function versionForJob(input, job, outputUrl, outputType = "video", mimeType = "video/mp4") {
+function versionForJob(input, job, outputUrl, outputType = "video", mimeType = "video/mp4", patch = {}) {
   return {
     id: makeId("version"),
     projectId: input.projectId,
@@ -217,16 +222,8 @@ function versionForJob(input, job, outputUrl, outputType = "video", mimeType = "
     mimeType,
     fileName: basename(outputUrl),
     createdAt: nowIso(),
+    ...patch,
   };
-}
-
-async function createMockOutput(input, job) {
-  const mockName = input.mode === "initial" ? "initial-motion.mp4" : "edited-motion.mp4";
-  const source = resolve(repoDir, "public", "mock", mockName);
-  const outputName = `${job.id}.mp4`;
-  const target = resolve(outputDir, outputName);
-  await writeFile(target, await readFile(source));
-  return mediaUrl("outputs", outputName);
 }
 
 function extractGestureTracks(gesture) {
@@ -352,6 +349,145 @@ async function downloadRunningHubOutput(url, job) {
   return mediaUrl("outputs", outputName);
 }
 
+async function assetAsDataUrl(asset) {
+  const buffer = await readFile(asset.localPath);
+  return `data:${asset.mimeType || "application/octet-stream"};base64,${buffer.toString("base64")}`;
+}
+
+function absoluteMediaUrl(relativeUrl) {
+  if (!relativeUrl || /^(https?:|data:|blob:)/i.test(relativeUrl)) return relativeUrl;
+  return `${config.publicBaseUrl}${relativeUrl.startsWith("/") ? relativeUrl : `/${relativeUrl}`}`;
+}
+
+function collectUrlsDeep(value, urls = []) {
+  if (!value) return urls;
+  if (typeof value === "string") {
+    if (/^https?:\/\//i.test(value)) urls.push(value);
+    return urls;
+  }
+  if (Array.isArray(value)) {
+    value.forEach((item) => collectUrlsDeep(item, urls));
+    return urls;
+  }
+  if (typeof value === "object") {
+    Object.values(value).forEach((item) => collectUrlsDeep(item, urls));
+  }
+  return urls;
+}
+
+function seedanceError(result, fallback) {
+  const raw = result?.error?.message || result?.errorMessage || result?.message || result?.msg || fallback;
+  return String(raw);
+}
+
+async function seedanceJson(path, options, apiKey) {
+  const response = await fetch(`${config.arkBaseUrl}${path}`, {
+    ...options,
+    headers: {
+      authorization: `Bearer ${apiKey}`,
+      "content-type": "application/json",
+      ...options.headers,
+    },
+  });
+  const result = await response.json().catch(() => ({}));
+  if (!response.ok) throw new Error(seedanceError(result, `Seedance 请求失败：${response.status}`));
+  return result;
+}
+
+async function downloadRemoteVideo(url, job, providerName) {
+  const response = await fetch(url);
+  if (!response.ok) throw new Error(`${providerName} 视频下载失败：${response.status}`);
+  const contentType = response.headers.get("content-type") || "video/mp4";
+  const outputName = `${job.id}${extensionFromMime(contentType, ".mp4")}`;
+  const target = resolve(outputDir, outputName);
+  await writeFile(target, Buffer.from(await response.arrayBuffer()));
+  return {
+    outputUrl: mediaUrl("outputs", outputName),
+    remoteOutputUrl: url,
+    mimeType: contentType,
+  };
+}
+
+function seedanceTaskId(result) {
+  return result?.id || result?.task_id || result?.taskId || result?.data?.id || result?.data?.task_id || result?.data?.taskId;
+}
+
+function seedanceStatus(result) {
+  return String(result?.status || result?.data?.status || result?.task_status || result?.data?.task_status || "").toLowerCase();
+}
+
+function seedanceOutputUrl(result) {
+  const urls = collectUrlsDeep(result).filter((url) => /\.(mp4|mov|webm)(\?|$)/i.test(url) || /video/i.test(url));
+  return urls.at(-1) || collectUrlsDeep(result).at(-1);
+}
+
+async function runSeedance(input, apiKey, job) {
+  if (!apiKey) throw new Error("请先在 Setting 中填写 Doubao Seedance API Key。");
+  const duration = Math.max(5, Math.min(15, Math.round(Number(input?.settings?.durationSeconds || 8))));
+  const prompt = [input.brief, input.instruction].filter(Boolean).join("\n").trim();
+  if (!prompt) throw new Error("缺少 Seedance 提示词。");
+
+  const content = [{ type: "text", text: prompt }];
+  if (input.mode === "initial") {
+    if (!input.referenceAssetId) throw new Error("Seedance Create 需要先上传 reference 图片。");
+    const asset = assets.get(input.referenceAssetId);
+    if (!asset) throw new Error("引用图资源不存在。");
+    content.push({
+      type: "image_url",
+      image_url: { url: await assetAsDataUrl(asset) },
+      role: "reference_image",
+    });
+  } else if (input.mode === "text_edit") {
+    const baseVersion = versions.get(input.baseVersionId);
+    if (!baseVersion?.outputUrl) throw new Error("Text Edit 需要先有 Create 生成的视频。");
+    content.push({
+      type: "video_url",
+      video_url: { url: baseVersion.remoteOutputUrl || absoluteMediaUrl(baseVersion.outputUrl) },
+      role: "reference_video",
+    });
+    if (input.referenceAssetId) {
+      const asset = assets.get(input.referenceAssetId);
+      if (asset) content.push({
+        type: "image_url",
+        image_url: { url: await assetAsDataUrl(asset) },
+        role: "reference_image",
+      });
+    }
+  } else {
+    throw new Error("Seedance 只用于 Create 和 Text Edit。");
+  }
+
+  const createResult = await seedanceJson("/api/v3/contents/generations/tasks", {
+    method: "POST",
+    body: JSON.stringify({
+      model: config.seedanceModel,
+      content,
+      generate_audio: true,
+      ratio: "16:9",
+      duration,
+      watermark: false,
+    }),
+  }, apiKey);
+  const taskId = seedanceTaskId(createResult);
+  if (!taskId) throw new Error(seedanceError(createResult, "Seedance 没有返回任务 ID。"));
+
+  const deadline = Date.now() + 35 * 60 * 1000;
+  while (Date.now() < deadline) {
+    await new Promise((resolveTimer) => setTimeout(resolveTimer, 5000));
+    const query = await seedanceJson(`/api/v3/contents/generations/tasks/${encodeURIComponent(taskId)}`, { method: "GET" }, apiKey);
+    const status = seedanceStatus(query);
+    if (["failed", "fail", "error", "cancelled", "canceled"].includes(status) || query?.error) {
+      throw new Error(seedanceError(query, "Seedance 任务失败。"));
+    }
+    if (["succeeded", "success", "completed", "done"].includes(status)) {
+      const videoUrl = seedanceOutputUrl(query);
+      if (!videoUrl) throw new Error("Seedance 任务完成，但没有返回视频 URL。");
+      return downloadRemoteVideo(videoUrl, job, "Seedance");
+    }
+  }
+  throw new Error("Seedance 生成超过 35 分钟，已停止等待。");
+}
+
 async function runRunningHub(input, apiKey, job) {
   if (!apiKey) throw new Error("请先在 Setting 中填写 RunningHub API Key。");
   if (!input.referenceAssetId) throw new Error("RunningHub Wan-Move 需要先上传 reference 图片。");
@@ -405,7 +541,7 @@ async function runRunningHub(input, apiKey, job) {
   throw new Error("RunningHub 生成超过 35 分钟，已停止等待。");
 }
 
-async function runJob(job, input, apiKey) {
+async function runJob(job, input, keys) {
   try {
     setJobStatus(job, "SUBMITTING");
     await new Promise((resolveTimer) => setTimeout(resolveTimer, 250));
@@ -413,11 +549,16 @@ async function runJob(job, input, apiKey) {
     await new Promise((resolveTimer) => setTimeout(resolveTimer, 500));
     setJobStatus(job, "RUNNING", { queuePosition: null });
 
-    const outputUrl = config.useMockGeneration || input.mode !== "motion_edit" ? await createMockOutput(input, job) : await runRunningHub(input, apiKey, job);
+    const result = input.mode === "motion_edit"
+      ? { outputUrl: await runRunningHub(input, keys.runningHub, job), remoteOutputUrl: null, mimeType: "video/mp4" }
+      : await runSeedance(input, keys.seedance, job);
 
     setJobStatus(job, "PROCESSING_OUTPUT");
     await new Promise((resolveTimer) => setTimeout(resolveTimer, 300));
-    const version = versionForJob(input, job, outputUrl);
+    const version = versionForJob(input, job, result.outputUrl, "video", result.mimeType || "video/mp4", {
+      remoteOutputUrl: result.remoteOutputUrl,
+      provider: input.mode === "motion_edit" ? "runninghub" : "seedance",
+    });
     versions.set(version.id, version);
     setJobStatus(job, "SUCCEEDED", { completedAt: nowIso() });
     job.versionId = version.id;
@@ -495,7 +636,7 @@ async function handleApi(req, res, pathname) {
     jobs.set(job.id, job);
     requestToJob.set(input.clientRequestId, job.id);
     await saveState();
-    runJob(job, input, apiKeyFromRequest(req));
+    runJob(job, input, { runningHub: apiKeyFromRequest(req), seedance: seedanceApiKeyFromRequest(req) });
     return json(res, 202, { job });
   }
 

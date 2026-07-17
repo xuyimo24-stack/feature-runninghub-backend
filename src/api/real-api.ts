@@ -1,5 +1,5 @@
 import type { ApiService, MotionVersion, UploadedAsset } from "../types";
-import { getAiWorkflowApiKey } from "../utils/ai-workflow-api-key";
+import { getAiWorkflowApiKey, getSeedanceApiKey } from "../utils/ai-workflow-api-key";
 import { apiRequest, resolveApiUrl } from "./client";
 
 const normalizeVersion = (version: MotionVersion): MotionVersion => ({
@@ -28,10 +28,14 @@ export const realApi: ApiService = {
     return { asset: normalizeAsset(response.asset) };
   },
   createJob(input) {
-    const apiKey = getAiWorkflowApiKey();
+    const runningHubApiKey = getAiWorkflowApiKey();
+    const seedanceApiKey = getSeedanceApiKey();
     return apiRequest("/api/jobs", {
       method: "POST",
-      headers: apiKey ? { "x-runninghub-api-key": apiKey } : undefined,
+      headers: {
+        ...(runningHubApiKey ? { "x-runninghub-api-key": runningHubApiKey } : {}),
+        ...(seedanceApiKey ? { "x-seedance-api-key": seedanceApiKey } : {}),
+      },
       body: JSON.stringify(input),
     });
   },
