@@ -24,7 +24,15 @@ export interface CreateJobInput {
   gesture?: GestureData;
   referenceAssetId?: string;
   baseVersionId?: string | null;
-  settings?: { seed?: number; steps?: number; durationSeconds?: number };
+  settings?: {
+    seed?: number;
+    steps?: number;
+    durationSeconds?: number;
+    width?: number;
+    height?: number;
+    frames?: number;
+    frameRate?: number;
+  };
 }
 
 export interface JobError {

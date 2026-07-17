@@ -6,7 +6,7 @@ import { useParticipantSession } from "./hooks/useParticipantSession";
 import { useProjectVersions } from "./hooks/useProjectVersions";
 import { JOB_STATUS_LABELS, type GestureData, type GesturePoint, type GetJobResponse, type JobMode, type MotionVersion } from "./types";
 import { createClientRequestId } from "./utils/create-client-request-id";
-import { AI_WORKFLOW_API_KEY_STORAGE, AI_WORKFLOW_NEGATIVE_PROMPT_STORAGE, AI_WORKFLOW_PROMPT_STORAGE } from "./utils/ai-workflow-api-key";
+import { AI_WORKFLOW_API_KEY_STORAGE, AI_WORKFLOW_FRAME_RATE_STORAGE, AI_WORKFLOW_FRAMES_STORAGE, AI_WORKFLOW_HEIGHT_STORAGE, AI_WORKFLOW_NEGATIVE_PROMPT_STORAGE, AI_WORKFLOW_PROMPT_STORAGE, AI_WORKFLOW_WIDTH_STORAGE } from "./utils/ai-workflow-api-key";
 import { exportProjectJson } from "./utils/export-project-json";
 
 type Page = "create" | "text" | "motion" | "versions" | "settings";
@@ -31,6 +31,8 @@ interface DetectedSubject {
 }
 
 const TOTAL_DURATION = 8;
+const STAGE_VIEWBOX_WIDTH = 848;
+const STAGE_VIEWBOX_HEIGHT = 480;
 const referencePresets: Array<{ id: ReferenceId; label: string }> = [
   { id: "paper", label: "Paper Scene" },
   { id: "orb", label: "Orb Burst" },
@@ -38,6 +40,28 @@ const referencePresets: Array<{ id: ReferenceId; label: string }> = [
 ];
 
 const DEFAULT_NEGATIVE_PROMPT = "overexposed, static, blurry details, subtitles, low quality, jpeg artifacts, deformed hands, fused fingers, bad face, distorted body, still image, no motion";
+const DEFAULT_WORKFLOW_WIDTH = 848;
+const DEFAULT_WORKFLOW_HEIGHT = 480;
+const DEFAULT_WORKFLOW_FRAMES = 81;
+const DEFAULT_WORKFLOW_FRAME_RATE = 16;
+
+function readStoredNumber(key: string, fallback: number) {
+  const value = Number(localStorage.getItem(key));
+  return Number.isFinite(value) && value > 0 ? value : fallback;
+}
+
+function clampWholeNumber(value: number, fallback: number, min: number, max: number) {
+  if (!Number.isFinite(value)) return fallback;
+  return Math.max(min, Math.min(max, Math.round(value)));
+}
+
+function heightForPresetWidth(width: number) {
+  return clampWholeNumber(width * DEFAULT_WORKFLOW_HEIGHT / DEFAULT_WORKFLOW_WIDTH, DEFAULT_WORKFLOW_HEIGHT, 64, 2048);
+}
+
+function widthForPresetHeight(height: number) {
+  return clampWholeNumber(height * DEFAULT_WORKFLOW_WIDTH / DEFAULT_WORKFLOW_HEIGHT, DEFAULT_WORKFLOW_WIDTH, 64, 2048);
+}
 
 const subjectsByReference: Record<ReferenceId, DetectedSubject[]> = {
   paper: [
@@ -198,7 +222,7 @@ function ReferenceUploadPlaceholder() {
   return <div className="reference-upload-placeholder" aria-label="Reference image pending upload"><Icon name="camera" /></div>;
 }
 
-function gesturePointsToPath(points: GesturePoint[] = [], width = 800, height = 430) {
+function gesturePointsToPath(points: GesturePoint[] = [], width = STAGE_VIEWBOX_WIDTH, height = STAGE_VIEWBOX_HEIGHT) {
   if (!points.length) return "";
   return points.map((point, index) => `${index === 0 ? "M" : "L"} ${point.x * width} ${point.y * height}`).join(" ");
 }
@@ -252,14 +276,14 @@ function MotionStage({
       {!showGeneratedOutput && <>
         {!pending && hasReferenceImage && <img className="stage-reference-image" src={referencePreviewUrl} alt="Uploaded reference" />}
       </>}
-      {(showPath || trackedHands.length > 0) && <svg className={`motion-path ${mode === "motion" ? "mapped" : ""}`} viewBox="0 0 800 430" aria-hidden="true">
+      {(showPath || trackedHands.length > 0) && <svg className={`motion-path ${mode === "motion" ? "mapped" : ""}`} viewBox={`0 0 ${STAGE_VIEWBOX_WIDTH} ${STAGE_VIEWBOX_HEIGHT}`} aria-hidden="true">
         {trackedHands.map((hand) => <g key={hand.side} className={`stage-hand-skeleton ${hand.side}-hand-skeleton`}>
           {handConnections.map(([fromIndex, toIndex]) => {
             const from = hand.landmarks[fromIndex];
             const to = hand.landmarks[toIndex];
-            return from && to ? <line key={`${fromIndex}-${toIndex}`} x1={(1 - from.x) * 800} y1={from.y * 430} x2={(1 - to.x) * 800} y2={to.y * 430} /> : null;
+            return from && to ? <line key={`${fromIndex}-${toIndex}`} x1={(1 - from.x) * STAGE_VIEWBOX_WIDTH} y1={from.y * STAGE_VIEWBOX_HEIGHT} x2={(1 - to.x) * STAGE_VIEWBOX_WIDTH} y2={to.y * STAGE_VIEWBOX_HEIGHT} /> : null;
           })}
-          {hand.landmarks.map((point, index) => <circle key={index} cx={(1 - point.x) * 800} cy={point.y * 430} r={index === 4 || index === 8 ? 4.6 : 3.2} />)}
+          {hand.landmarks.map((point, index) => <circle key={index} cx={(1 - point.x) * STAGE_VIEWBOX_WIDTH} cy={point.y * STAGE_VIEWBOX_HEIGHT} r={index === 4 || index === 8 ? 4.6 : 3.2} />)}
         </g>)}
         {showPath && gestureTracks.left?.map((track, index) => {
           const path = gesturePointsToPath(track);
@@ -269,8 +293,8 @@ function MotionStage({
           const path = gesturePointsToPath(track);
           return path ? <path key={`right-${index}`} className={`right-hand-path ${selectedPath?.side === "right" && selectedPath.index === index ? "selected-path" : ""}`} d={path} onClick={(event) => { event.stopPropagation(); onSelectPath?.({ side: "right", index }); }} /> : null;
         })}
-        {showPath && gestureTracks.left?.map((track, index) => track.length >= 2 ? <g key={`left-node-${index}`} className={selectedPath?.side === "left" && selectedPath.index === index ? "selected-path-nodes" : ""}><circle className="left-hand-node" cx={track[0].x * 800} cy={track[0].y * 430} r="8" /><circle className="left-hand-node" cx={track[track.length - 1].x * 800} cy={track[track.length - 1].y * 430} r="8" /></g> : null)}
-        {showPath && gestureTracks.right?.map((track, index) => track.length >= 2 ? <g key={`right-node-${index}`} className={selectedPath?.side === "right" && selectedPath.index === index ? "selected-path-nodes" : ""}><circle className="right-hand-node" cx={track[0].x * 800} cy={track[0].y * 430} r="8" /><circle className="right-hand-node" cx={track[track.length - 1].x * 800} cy={track[track.length - 1].y * 430} r="8" /></g> : null)}
+        {showPath && gestureTracks.left?.map((track, index) => track.length >= 2 ? <g key={`left-node-${index}`} className={selectedPath?.side === "left" && selectedPath.index === index ? "selected-path-nodes" : ""}><circle className="left-hand-node" cx={track[0].x * STAGE_VIEWBOX_WIDTH} cy={track[0].y * STAGE_VIEWBOX_HEIGHT} r="8" /><circle className="left-hand-node" cx={track[track.length - 1].x * STAGE_VIEWBOX_WIDTH} cy={track[track.length - 1].y * STAGE_VIEWBOX_HEIGHT} r="8" /></g> : null)}
+        {showPath && gestureTracks.right?.map((track, index) => track.length >= 2 ? <g key={`right-node-${index}`} className={selectedPath?.side === "right" && selectedPath.index === index ? "selected-path-nodes" : ""}><circle className="right-hand-node" cx={track[0].x * STAGE_VIEWBOX_WIDTH} cy={track[0].y * STAGE_VIEWBOX_HEIGHT} r="8" /><circle className="right-hand-node" cx={track[track.length - 1].x * STAGE_VIEWBOX_WIDTH} cy={track[track.length - 1].y * STAGE_VIEWBOX_HEIGHT} r="8" /></g> : null)}
       </svg>}
     </div>
   );
@@ -547,7 +571,7 @@ function ReferencePathPreview({
     <h2><span>4</span> MOTION MAP</h2>
     <div className="reference-path-canvas">
       {referencePreviewUrl ? <img src={referencePreviewUrl} alt="Reference with trajectory overlay" /> : <div className="reference-path-empty"><Icon name="camera" /></div>}
-      <svg className="reference-path-overlay" viewBox="0 0 800 430" aria-hidden="true">
+      <svg className="reference-path-overlay" viewBox={`0 0 ${STAGE_VIEWBOX_WIDTH} ${STAGE_VIEWBOX_HEIGHT}`} aria-hidden="true">
         {gestureTracks.left?.map((track, index) => {
           const path = gesturePointsToPath(track);
           return path ? <path key={`left-${index}`} className="left-hand-path" d={path} /> : null;
@@ -556,8 +580,8 @@ function ReferencePathPreview({
           const path = gesturePointsToPath(track);
           return path ? <path key={`right-${index}`} className="right-hand-path" d={path} /> : null;
         })}
-        {gestureTracks.left?.map((track, index) => track.length >= 2 ? <g key={`left-nodes-${index}`}><circle className="left-hand-node" cx={track[0].x * 800} cy={track[0].y * 430} r="8" /><circle className="left-hand-node" cx={track[track.length - 1].x * 800} cy={track[track.length - 1].y * 430} r="8" /></g> : null)}
-        {gestureTracks.right?.map((track, index) => track.length >= 2 ? <g key={`right-nodes-${index}`}><circle className="right-hand-node" cx={track[0].x * 800} cy={track[0].y * 430} r="8" /><circle className="right-hand-node" cx={track[track.length - 1].x * 800} cy={track[track.length - 1].y * 430} r="8" /></g> : null)}
+        {gestureTracks.left?.map((track, index) => track.length >= 2 ? <g key={`left-nodes-${index}`}><circle className="left-hand-node" cx={track[0].x * STAGE_VIEWBOX_WIDTH} cy={track[0].y * STAGE_VIEWBOX_HEIGHT} r="8" /><circle className="left-hand-node" cx={track[track.length - 1].x * STAGE_VIEWBOX_WIDTH} cy={track[track.length - 1].y * STAGE_VIEWBOX_HEIGHT} r="8" /></g> : null)}
+        {gestureTracks.right?.map((track, index) => track.length >= 2 ? <g key={`right-nodes-${index}`}><circle className="right-hand-node" cx={track[0].x * STAGE_VIEWBOX_WIDTH} cy={track[0].y * STAGE_VIEWBOX_HEIGHT} r="8" /><circle className="right-hand-node" cx={track[track.length - 1].x * STAGE_VIEWBOX_WIDTH} cy={track[track.length - 1].y * STAGE_VIEWBOX_HEIGHT} r="8" /></g> : null)}
       </svg>
     </div>
   </section>;
@@ -603,6 +627,10 @@ function App() {
   const [aiWorkflowApiKey, setAiWorkflowApiKey] = useState(() => localStorage.getItem(AI_WORKFLOW_API_KEY_STORAGE) ?? "");
   const [aiWorkflowPrompt, setAiWorkflowPrompt] = useState(() => localStorage.getItem(AI_WORKFLOW_PROMPT_STORAGE) ?? "");
   const [aiWorkflowNegativePrompt, setAiWorkflowNegativePrompt] = useState(() => localStorage.getItem(AI_WORKFLOW_NEGATIVE_PROMPT_STORAGE) ?? DEFAULT_NEGATIVE_PROMPT);
+  const [workflowWidth, setWorkflowWidth] = useState(() => readStoredNumber(AI_WORKFLOW_WIDTH_STORAGE, DEFAULT_WORKFLOW_WIDTH));
+  const [workflowHeight, setWorkflowHeight] = useState(() => readStoredNumber(AI_WORKFLOW_HEIGHT_STORAGE, DEFAULT_WORKFLOW_HEIGHT));
+  const [workflowFrames, setWorkflowFrames] = useState(() => readStoredNumber(AI_WORKFLOW_FRAMES_STORAGE, DEFAULT_WORKFLOW_FRAMES));
+  const [workflowFrameRate, setWorkflowFrameRate] = useState(() => readStoredNumber(AI_WORKFLOW_FRAME_RATE_STORAGE, DEFAULT_WORKFLOW_FRAME_RATE));
   const [showApiKey, setShowApiKey] = useState(false);
   const [activeVersion, setActiveVersion] = useState("");
   const [versionSegments, setVersionSegments] = useState<Record<string, SelectedSegment>>(() => {
@@ -706,7 +734,15 @@ function App() {
         baseVersionId: mode === "initial" || (mode === "motion_edit" && !activeVersion) ? null : activeVersion,
         gesture: mode === "motion_edit" ? gestureDraft : undefined,
         target: mode === "motion_edit" ? `${trackingMode}:index_tip:${selectedTarget.id}:${motionProperty}` : mode === "text_edit" ? selectedTarget.id : undefined,
-        settings: { seed: Math.floor(Math.random() * 2_147_483_647), steps: 20, durationSeconds: segment?.duration ?? TOTAL_DURATION },
+        settings: {
+          seed: Math.floor(Math.random() * 2_147_483_647),
+          steps: 20,
+          durationSeconds: segment?.duration ?? TOTAL_DURATION,
+          width: workflowWidth,
+          height: workflowHeight,
+          frames: workflowFrames,
+          frameRate: workflowFrameRate,
+        },
       });
     };
     const queueJob = (result: Awaited<ReturnType<typeof createGenerationJob>>) => {
@@ -767,15 +803,27 @@ function App() {
     const trimmedKey = aiWorkflowApiKey.trim();
     const trimmedPrompt = aiWorkflowPrompt.trim();
     const trimmedNegativePrompt = aiWorkflowNegativePrompt.trim();
+    const nextWidth = clampWholeNumber(workflowWidth, DEFAULT_WORKFLOW_WIDTH, 64, 2048);
+    const nextHeight = heightForPresetWidth(nextWidth);
+    const nextFrames = clampWholeNumber(workflowFrames, DEFAULT_WORKFLOW_FRAMES, 2, 241);
+    const nextFrameRate = clampWholeNumber(workflowFrameRate, DEFAULT_WORKFLOW_FRAME_RATE, 1, 60);
     if (trimmedKey) localStorage.setItem(AI_WORKFLOW_API_KEY_STORAGE, trimmedKey);
     else localStorage.removeItem(AI_WORKFLOW_API_KEY_STORAGE);
     if (trimmedPrompt) localStorage.setItem(AI_WORKFLOW_PROMPT_STORAGE, trimmedPrompt);
     else localStorage.removeItem(AI_WORKFLOW_PROMPT_STORAGE);
     if (trimmedNegativePrompt) localStorage.setItem(AI_WORKFLOW_NEGATIVE_PROMPT_STORAGE, trimmedNegativePrompt);
     else localStorage.removeItem(AI_WORKFLOW_NEGATIVE_PROMPT_STORAGE);
+    localStorage.setItem(AI_WORKFLOW_WIDTH_STORAGE, String(nextWidth));
+    localStorage.setItem(AI_WORKFLOW_HEIGHT_STORAGE, String(nextHeight));
+    localStorage.setItem(AI_WORKFLOW_FRAMES_STORAGE, String(nextFrames));
+    localStorage.setItem(AI_WORKFLOW_FRAME_RATE_STORAGE, String(nextFrameRate));
     setAiWorkflowApiKey(trimmedKey);
     setAiWorkflowPrompt(trimmedPrompt);
     setAiWorkflowNegativePrompt(trimmedNegativePrompt);
+    setWorkflowWidth(nextWidth);
+    setWorkflowHeight(nextHeight);
+    setWorkflowFrames(nextFrames);
+    setWorkflowFrameRate(nextFrameRate);
     setToast("Workflow settings saved");
   };
 
@@ -896,6 +944,24 @@ function App() {
             <span>Negative Prompt</span>
             <textarea className="settings-prompt" aria-label="RunningHub Wan-Move negative prompt" value={aiWorkflowNegativePrompt} onChange={(event) => setAiWorkflowNegativePrompt(event.target.value)} placeholder="Describe what the video should avoid" />
           </label>
+          <div className="settings-number-grid">
+            <label className="settings-field">
+              <span>Height</span>
+              <input aria-label="RunningHub video height" type="number" min="64" max="2048" step="16" value={workflowHeight} onChange={(event) => { const nextHeight = Number(event.target.value); setWorkflowHeight(nextHeight); setWorkflowWidth(widthForPresetHeight(nextHeight)); }} />
+            </label>
+            <label className="settings-field">
+              <span>Width</span>
+              <input aria-label="RunningHub video width" type="number" min="64" max="2048" step="16" value={workflowWidth} onChange={(event) => { const nextWidth = Number(event.target.value); setWorkflowWidth(nextWidth); setWorkflowHeight(heightForPresetWidth(nextWidth)); }} />
+            </label>
+            <label className="settings-field">
+              <span>Frames</span>
+              <input aria-label="RunningHub frame count" type="number" min="2" max="241" step="1" value={workflowFrames} onChange={(event) => setWorkflowFrames(Number(event.target.value))} />
+            </label>
+            <label className="settings-field">
+              <span>Frame Rate</span>
+              <input aria-label="RunningHub frame rate" type="number" min="1" max="60" step="1" value={workflowFrameRate} onChange={(event) => setWorkflowFrameRate(Number(event.target.value))} />
+            </label>
+          </div>
           <div className="settings-actions">
             <button className="primary" onClick={saveAiWorkflowSettings}>Save Settings</button>
             <button onClick={clearAiWorkflowApiKey} disabled={!aiWorkflowApiKey}>Clear</button>

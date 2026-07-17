@@ -255,10 +255,25 @@ function interpolatePoint(points, ratio) {
   };
 }
 
-function gestureToWanMoveSpline(gesture) {
-  const targetWidth = 480;
-  const targetHeight = 848;
-  const frameCount = 81;
+function workflowSettings(input) {
+  const settings = input?.settings || {};
+  const whole = (value, fallback, min, max) => {
+    const number = Number(value);
+    if (!Number.isFinite(number)) return fallback;
+    return Math.max(min, Math.min(max, Math.round(number)));
+  };
+  return {
+    width: whole(settings.width, 848, 64, 2048),
+    height: whole(settings.height, 480, 64, 2048),
+    frames: whole(settings.frames, 81, 2, 241),
+    frameRate: whole(settings.frameRate, 16, 1, 60),
+  };
+}
+
+function gestureToWanMoveSpline(gesture, settings) {
+  const targetWidth = settings.width;
+  const targetHeight = settings.height;
+  const frameCount = settings.frames;
   const tracks = extractGestureTracks(gesture);
   if (!tracks.length) throw new Error("缺少手势轨迹。");
   const colors = ["#7258d6", "#f0b83f"];
@@ -342,18 +357,27 @@ async function runRunningHub(input, apiKey, job) {
   if (!input.referenceAssetId) throw new Error("RunningHub Wan-Move 需要先上传 reference 图片。");
   const asset = assets.get(input.referenceAssetId);
   if (!asset) throw new Error("引用图资源不存在。");
+  const settings = workflowSettings(input);
   const uploadedImage = await uploadRunningHubImage(asset, apiKey);
-  const spline = gestureToWanMoveSpline(input.gesture);
+  const spline = gestureToWanMoveSpline(input.gesture, settings);
   const prompt = [input.brief, input.instruction].filter(Boolean).join("\n");
   const negativePrompt = String(input.negativePrompt || "").trim();
   const nodeInfoList = [
     { nodeId: "58", fieldName: "image", fieldValue: uploadedImage },
+    { nodeId: "68", fieldName: "width", fieldValue: settings.width },
+    { nodeId: "68", fieldName: "height", fieldValue: settings.height },
     { nodeId: "16", fieldName: "positive_prompt", fieldValue: prompt },
     ...(negativePrompt ? [
       { nodeId: "16", fieldName: "negative_prompt", fieldValue: negativePrompt },
     ] : []),
+    { nodeId: "107", fieldName: "value", fieldValue: settings.frames },
     { nodeId: "77", fieldName: "points_store", fieldValue: spline.pointsStore },
     { nodeId: "77", fieldName: "coordinates", fieldValue: spline.coordinates },
+    { nodeId: "77", fieldName: "mask_width", fieldValue: settings.width },
+    { nodeId: "77", fieldName: "mask_height", fieldValue: settings.height },
+    { nodeId: "30", fieldName: "frame_rate", fieldValue: settings.frameRate },
+    { nodeId: "90", fieldName: "frame_rate", fieldValue: settings.frameRate },
+    { nodeId: "92", fieldName: "frame_rate", fieldValue: settings.frameRate },
   ];
   const createResult = await runningHubJson("/task/openapi/create", {
     apiKey,

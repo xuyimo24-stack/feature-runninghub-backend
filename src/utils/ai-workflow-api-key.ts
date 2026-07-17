@@ -1,6 +1,10 @@
 export const AI_WORKFLOW_API_KEY_STORAGE = "motionlab-ai-workflow-api-key";
 export const AI_WORKFLOW_PROMPT_STORAGE = "motionlab-ai-workflow-prompt";
 export const AI_WORKFLOW_NEGATIVE_PROMPT_STORAGE = "motionlab-ai-workflow-negative-prompt";
+export const AI_WORKFLOW_WIDTH_STORAGE = "motionlab-ai-workflow-width";
+export const AI_WORKFLOW_HEIGHT_STORAGE = "motionlab-ai-workflow-height";
+export const AI_WORKFLOW_FRAMES_STORAGE = "motionlab-ai-workflow-frames";
+export const AI_WORKFLOW_FRAME_RATE_STORAGE = "motionlab-ai-workflow-frame-rate";
 
 export function getAiWorkflowApiKey() {
   if (typeof window === "undefined") return "";
