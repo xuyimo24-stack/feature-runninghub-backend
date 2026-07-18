@@ -1,6 +1,7 @@
 import { createServer } from "node:http";
 import { createReadStream } from "node:fs";
-import { mkdir, readFile, stat, writeFile } from "node:fs/promises";
+import { mkdir, readFile, readdir, stat, writeFile } from "node:fs/promises";
+import { spawn } from "node:child_process";
 import { basename, extname, resolve } from "node:path";
 import { Readable } from "node:stream";
 import { fileURLToPath } from "node:url";
@@ -9,6 +10,7 @@ const backendDir = resolve(fileURLToPath(new URL("..", import.meta.url)));
 const storageDir = resolve(backendDir, "storage");
 const assetDir = resolve(storageDir, "assets");
 const outputDir = resolve(storageDir, "outputs");
+const frameDir = resolve(storageDir, "frames");
 const eventsPath = resolve(storageDir, "events.ndjson");
 const statePath = resolve(storageDir, "state.json");
 
@@ -18,7 +20,7 @@ const config = {
   frontendOrigin: String(process.env.FRONTEND_ORIGIN || "http://localhost:5173"),
   runningHubBaseUrl: String(process.env.RUNNINGHUB_BASE_URL || "https://www.runninghub.cn").replace(/\/$/, ""),
   runningHubApiKey: String(process.env.RUNNINGHUB_API_KEY || "").trim(),
-  runningHubWorkflowId: String(process.env.RUNNINGHUB_WAN_MOVE_WORKFLOW_ID || "2077744406492442626").trim(),
+  runningHubWorkflowId: String(process.env.RUNNINGHUB_WAN_MOVE_WORKFLOW_ID || "2077946650525528065").trim(),
   runningHubInstanceType: String(process.env.RUNNINGHUB_INSTANCE_TYPE || "plus").trim(),
   arkBaseUrl: String(process.env.ARK_BASE_URL || "https://ark.cn-beijing.volces.com").replace(/\/$/, ""),
   arkApiKey: String(process.env.ARK_API_KEY || "").trim(),
@@ -191,6 +193,55 @@ function mimeFromFileName(fileName, fallback = "application/octet-stream") {
   return fallback;
 }
 
+async function listExtractedFrames(versionId) {
+  const directory = resolve(frameDir, safeName(versionId, "version"));
+  try {
+    const files = (await readdir(directory)).filter((file) => /^frame_\d+\.jpg$/i.test(file)).sort();
+    return files.map((file, index) => ({
+      index: index + 1,
+      time: Number((index / 24).toFixed(4)),
+      url: mediaUrl(`frames/${safeName(versionId, "version")}`, file),
+    }));
+  } catch {
+    return [];
+  }
+}
+
+async function extractVersionFrames(versionId) {
+  const version = versions.get(versionId);
+  if (!version || version.outputType !== "video") throw new Error("视频版本不存在。");
+  const outputName = safeName(version.fileName || basename(version.outputUrl), "output.mp4");
+  const inputPath = resolve(outputDir, outputName);
+  await stat(inputPath);
+  const safeVersionId = safeName(versionId, "version");
+  const targetDir = resolve(frameDir, safeVersionId);
+  await mkdir(targetDir, { recursive: true });
+  const existing = await listExtractedFrames(versionId);
+  if (existing.length) return existing;
+  const pattern = resolve(targetDir, "frame_%06d.jpg");
+  await new Promise((resolveFrames, rejectFrames) => {
+    const ffmpeg = spawn("ffmpeg", [
+      "-hide_banner",
+      "-loglevel", "error",
+      "-y",
+      "-i", inputPath,
+      "-vf", "fps=24,scale=848:480:force_original_aspect_ratio=increase,crop=848:480",
+      "-q:v", "2",
+      pattern,
+    ]);
+    let stderr = "";
+    ffmpeg.stderr.on("data", (chunk) => { stderr += chunk.toString(); });
+    ffmpeg.on("error", rejectFrames);
+    ffmpeg.on("close", (code) => {
+      if (code === 0) resolveFrames();
+      else rejectFrames(new Error(stderr || `ffmpeg 抽帧失败：${code}`));
+    });
+  });
+  const frames = await listExtractedFrames(versionId);
+  if (!frames.length) throw new Error("没有抽取到视频帧。");
+  return frames;
+}
+
 function setJobStatus(job, status, patch = {}) {
   Object.assign(job, { status, ...patch });
   void saveState();
@@ -259,11 +310,13 @@ function workflowSettings(input) {
     if (!Number.isFinite(number)) return fallback;
     return Math.max(min, Math.min(max, Math.round(number)));
   };
+  const workflowId = String(settings.workflowId || config.runningHubWorkflowId).trim();
   return {
     width: whole(settings.width, 848, 64, 2048),
     height: whole(settings.height, 480, 64, 2048),
     frames: whole(settings.frames, 81, 2, 241),
     frameRate: whole(settings.frameRate, 16, 1, 60),
+    workflowId,
   };
 }
 
@@ -380,6 +433,11 @@ function seedanceError(result, fallback) {
   return String(raw);
 }
 
+function isSeedanceDurationError(error) {
+  const message = String(error?.message || error || "").toLowerCase();
+  return message.includes("duration") && (message.includes("not valid") || message.includes("invalid") || message.includes("无效"));
+}
+
 async function seedanceJson(path, options, apiKey) {
   const response = await fetch(`${config.arkBaseUrl}${path}`, {
     ...options,
@@ -392,6 +450,21 @@ async function seedanceJson(path, options, apiKey) {
   const result = await response.json().catch(() => ({}));
   if (!response.ok) throw new Error(seedanceError(result, `Seedance 请求失败：${response.status}`));
   return result;
+}
+
+async function createSeedanceTask({ content, duration }, apiKey) {
+  const body = {
+    model: config.seedanceModel,
+    content,
+    generate_audio: true,
+    ratio: "16:9",
+    watermark: false,
+  };
+  if (duration) body.duration = duration;
+  return seedanceJson("/api/v3/contents/generations/tasks", {
+    method: "POST",
+    body: JSON.stringify(body),
+  }, apiKey);
 }
 
 async function downloadRemoteVideo(url, job, providerName) {
@@ -421,9 +494,15 @@ function seedanceOutputUrl(result) {
   return urls.at(-1) || collectUrlsDeep(result).at(-1);
 }
 
+function normalizeSeedanceDuration(value) {
+  const requested = Number(value || 4);
+  if (!Number.isFinite(requested)) return 4;
+  return Math.max(4, Math.min(15, Math.round(requested)));
+}
+
 async function runSeedance(input, apiKey, job) {
   if (!apiKey) throw new Error("请先在 Setting 中填写 Doubao Seedance API Key。");
-  const duration = Math.max(5, Math.min(15, Math.round(Number(input?.settings?.durationSeconds || 8))));
+  const duration = normalizeSeedanceDuration(input?.settings?.durationSeconds);
   const prompt = [input.brief, input.instruction].filter(Boolean).join("\n").trim();
   if (!prompt) throw new Error("缺少 Seedance 提示词。");
 
@@ -457,17 +536,18 @@ async function runSeedance(input, apiKey, job) {
     throw new Error("Seedance 只用于 Create 和 Text Edit。");
   }
 
-  const createResult = await seedanceJson("/api/v3/contents/generations/tasks", {
-    method: "POST",
-    body: JSON.stringify({
-      model: config.seedanceModel,
-      content,
-      generate_audio: true,
-      ratio: "16:9",
-      duration,
-      watermark: false,
-    }),
-  }, apiKey);
+  let createResult;
+  try {
+    createResult = await createSeedanceTask({ content, duration }, apiKey);
+  } catch (error) {
+    if (!isSeedanceDurationError(error)) throw error;
+    try {
+      createResult = await createSeedanceTask({ content, duration: 5 }, apiKey);
+    } catch (fallbackError) {
+      if (!isSeedanceDurationError(fallbackError)) throw fallbackError;
+      createResult = await createSeedanceTask({ content }, apiKey);
+    }
+  }
   const taskId = seedanceTaskId(createResult);
   if (!taskId) throw new Error(seedanceError(createResult, "Seedance 没有返回任务 ID。"));
 
@@ -494,6 +574,7 @@ async function runRunningHub(input, apiKey, job) {
   const asset = assets.get(input.referenceAssetId);
   if (!asset) throw new Error("引用图资源不存在。");
   const settings = workflowSettings(input);
+  if (!/^\d{10,}$/.test(settings.workflowId)) throw new Error("RunningHub Workflow ID 格式不正确，请在 Setting 中填写正确的数字 ID。");
   const uploadedImage = await uploadRunningHubImage(asset, apiKey);
   const spline = gestureToWanMoveSpline(input.gesture, settings);
   const prompt = [input.brief, input.instruction].filter(Boolean).join("\n");
@@ -517,7 +598,7 @@ async function runRunningHub(input, apiKey, job) {
   ];
   const createResult = await runningHubJson("/task/openapi/create", {
     apiKey,
-    workflowId: config.runningHubWorkflowId,
+    workflowId: settings.workflowId,
     instanceType: config.runningHubInstanceType,
     nodeInfoList,
   }, apiKey);
@@ -663,6 +744,17 @@ async function handleApi(req, res, pathname) {
     return json(res, 200, { versions: list });
   }
 
+  const versionFramesMatch = pathname.match(/^\/api\/versions\/([^/]+)\/frames$/);
+  if (req.method === "GET" && versionFramesMatch) {
+    const versionId = decodeURIComponent(versionFramesMatch[1]);
+    try {
+      const frames = await extractVersionFrames(versionId);
+      return json(res, 200, { frames });
+    } catch (frameError) {
+      return error(res, 400, "FRAME_EXTRACTION_FAILED", frameError.message || "视频抽帧失败。");
+    }
+  }
+
   if (req.method === "POST" && pathname === "/api/events") {
     const body = await readJson(req);
     ensureProjectSession(String(body.projectId || "").trim());
@@ -690,6 +782,8 @@ async function handleRequest(req, res) {
     if (req.method === "GET" && assetMatch) return await sendFile(res, resolve(assetDir, safeName(assetMatch[1], "asset.bin")), mimeFromFileName(assetMatch[1]));
     const outputMatch = pathname.match(/^\/media\/outputs\/(.+)$/);
     if (req.method === "GET" && outputMatch) return await sendFile(res, resolve(outputDir, safeName(outputMatch[1], "output.mp4")), mimeFromFileName(outputMatch[1], "video/mp4"));
+    const frameMatch = pathname.match(/^\/media\/frames\/([^/]+)\/(.+)$/);
+    if (req.method === "GET" && frameMatch) return await sendFile(res, resolve(frameDir, safeName(frameMatch[1], "version"), safeName(frameMatch[2], "frame.jpg")), "image/jpeg");
     return error(res, 404, "NOT_FOUND", "资源不存在。");
   } catch (requestError) {
     if (res.headersSent) {
@@ -702,6 +796,7 @@ async function handleRequest(req, res) {
 
 await mkdir(assetDir, { recursive: true });
 await mkdir(outputDir, { recursive: true });
+await mkdir(frameDir, { recursive: true });
 await loadState();
 
 createServer(handleRequest).listen(config.port, () => {

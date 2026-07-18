@@ -50,6 +50,10 @@ export const realApi: ApiService = {
     const response = await apiRequest<Awaited<ReturnType<ApiService["getProjectVersions"]>>>(`/api/projects/${encodeURIComponent(projectId)}/versions`);
     return { versions: response.versions.map(normalizeVersion) };
   },
+  async getVersionFrames(versionId) {
+    const response = await apiRequest<Awaited<ReturnType<ApiService["getVersionFrames"]>>>(`/api/versions/${encodeURIComponent(versionId)}/frames`);
+    return { frames: response.frames.map((frame) => ({ ...frame, url: resolveApiUrl(frame.url) ?? frame.url })) };
+  },
   async logEvent(input) {
     await apiRequest("/api/events", { method: "POST", body: JSON.stringify(input) });
   },

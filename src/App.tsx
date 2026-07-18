@@ -6,7 +6,7 @@ import { useParticipantSession } from "./hooks/useParticipantSession";
 import { useProjectVersions } from "./hooks/useProjectVersions";
 import { JOB_STATUS_LABELS, type GestureData, type GesturePoint, type GetJobResponse, type JobMode, type MotionVersion } from "./types";
 import { createClientRequestId } from "./utils/create-client-request-id";
-import { AI_WORKFLOW_API_KEY_STORAGE, AI_WORKFLOW_FRAME_RATE_STORAGE, AI_WORKFLOW_FRAMES_STORAGE, AI_WORKFLOW_HEIGHT_STORAGE, AI_WORKFLOW_NEGATIVE_PROMPT_STORAGE, AI_WORKFLOW_PROMPT_STORAGE, AI_WORKFLOW_WIDTH_STORAGE, SEEDANCE_API_KEY_STORAGE } from "./utils/ai-workflow-api-key";
+import { AI_WORKFLOW_API_KEY_STORAGE, AI_WORKFLOW_FRAME_RATE_STORAGE, AI_WORKFLOW_FRAMES_STORAGE, AI_WORKFLOW_HEIGHT_STORAGE, AI_WORKFLOW_ID_STORAGE, AI_WORKFLOW_NEGATIVE_PROMPT_STORAGE, AI_WORKFLOW_PROMPT_STORAGE, AI_WORKFLOW_WIDTH_STORAGE, SEEDANCE_API_KEY_STORAGE } from "./utils/ai-workflow-api-key";
 import { exportProjectJson } from "./utils/export-project-json";
 
 type Page = "create" | "text" | "motion" | "versions" | "settings";
@@ -35,6 +35,7 @@ type CropDragState = {
   origin: NonNullable<ReferenceCropDraft>;
 };
 type FrameChoice = {
+  index: number;
   time: number;
   url: string;
 };
@@ -65,6 +66,7 @@ const DEFAULT_WORKFLOW_WIDTH = 848;
 const DEFAULT_WORKFLOW_HEIGHT = 480;
 const DEFAULT_WORKFLOW_FRAMES = 81;
 const DEFAULT_WORKFLOW_FRAME_RATE = 16;
+const DEFAULT_RUNNINGHUB_WORKFLOW_ID = "2077946650525528065";
 
 function readStoredNumber(key: string, fallback: number) {
   const value = Number(localStorage.getItem(key));
@@ -276,6 +278,21 @@ function formatTime(totalSeconds: number) {
   return `${String(minutes).padStart(2, "0")}:${String(seconds).padStart(2, "0")}.${String(hundredths).padStart(2, "0")}`;
 }
 
+function formatShortTime(totalSeconds: number) {
+  const safe = Math.max(0, totalSeconds);
+  const minutes = Math.floor(safe / 60);
+  const seconds = Math.floor(safe % 60);
+  return `${String(minutes).padStart(2, "0")}:${String(seconds).padStart(2, "0")}`;
+}
+
+function frameTimesForDuration(duration: number, count: number) {
+  const safeDuration = Math.max(0.1, duration || TOTAL_DURATION);
+  return Array.from({ length: count }, (_, index) => {
+    if (count === 1) return 0;
+    return Math.min(Math.max(0, safeDuration - 0.02), safeDuration * index / (count - 1));
+  });
+}
+
 function Icon({ name }: { name: "brand" | "create" | "text" | "motion" | "versions" | "export" | "settings" | "camera" | "object" | "tip" | "spark" }) {
   const paths: Record<string, React.ReactNode> = {
     brand: <><path d="M5 19V10m5 9V5m5 14V8m4 11V3" /><path d="M5 10l5-3 5 2 4-6" /></>,
@@ -474,6 +491,96 @@ function PlaybackControls({
   </div>;
 }
 
+function VideoFilmstrip({
+  videoUrl,
+  duration,
+  currentTime,
+  segment,
+  onSeek,
+  onSelectSegment,
+}: {
+  videoUrl?: string;
+  duration: number;
+  currentTime: number;
+  segment: SelectedSegment | null;
+  onSeek: (value: number) => void;
+  onSelectSegment: (segment: SelectedSegment) => void;
+}) {
+  const [frames, setFrames] = useState<FrameChoice[]>([]);
+  const frameUrlsRef = useRef<string[]>([]);
+  const buildIdRef = useRef(0);
+  const safeDuration = Math.max(0.1, duration || TOTAL_DURATION);
+
+  useEffect(() => () => {
+    frameUrlsRef.current.forEach((url) => URL.revokeObjectURL(url));
+  }, []);
+
+  useEffect(() => {
+    frameUrlsRef.current.forEach((url) => URL.revokeObjectURL(url));
+    frameUrlsRef.current = [];
+    setFrames([]);
+    if (!videoUrl) return;
+    const buildId = buildIdRef.current + 1;
+    buildIdRef.current = buildId;
+    const video = document.createElement("video");
+    video.crossOrigin = "anonymous";
+    video.muted = true;
+    video.playsInline = true;
+    video.preload = "auto";
+    video.src = videoUrl;
+
+    const seek = (time: number) => new Promise<void>((resolveSeek) => {
+      const done = () => {
+        video.removeEventListener("seeked", done);
+        resolveSeek();
+      };
+      video.addEventListener("seeked", done);
+      video.currentTime = Math.max(0, Math.min(Math.max(0.1, video.duration || safeDuration) - 0.02, time));
+    });
+
+    const build = async () => {
+      await new Promise<void>((resolveLoaded, rejectLoaded) => {
+        video.onloadedmetadata = () => resolveLoaded();
+        video.onerror = () => rejectLoaded(new Error("Could not load video."));
+      });
+      const actualDuration = Number.isFinite(video.duration) && video.duration > 0 ? video.duration : safeDuration;
+      const nextFrames: FrameChoice[] = [];
+      for (const [index, frameTime] of frameTimesForDuration(actualDuration, 10).entries()) {
+        if (buildIdRef.current !== buildId) return;
+        await seek(frameTime);
+        const canvas = document.createElement("canvas");
+        canvas.width = 160;
+        canvas.height = 90;
+        const context = canvas.getContext("2d");
+        if (!context) continue;
+        context.drawImage(video, 0, 0, canvas.width, canvas.height);
+        const blob = await new Promise<Blob | null>((resolveBlob) => canvas.toBlob(resolveBlob, "image/jpeg", 0.82));
+        if (!blob) continue;
+        const url = URL.createObjectURL(blob);
+        frameUrlsRef.current.push(url);
+        nextFrames.push({ index: index + 1, time: frameTime, url });
+      }
+      if (buildIdRef.current === buildId) setFrames(nextFrames);
+    };
+    void build().catch(() => {
+      if (buildIdRef.current === buildId) setFrames([]);
+    });
+  }, [safeDuration, videoUrl]);
+
+  const selectFrame = (frameTime: number) => {
+    const segmentDuration = Math.min(2.7, safeDuration);
+    const start = Math.max(0, Math.min(Math.max(0, safeDuration - segmentDuration), frameTime));
+    const end = Math.min(safeDuration, start + segmentDuration);
+    onSeek(frameTime);
+    onSelectSegment({ start: Number(start.toFixed(2)), end: Number(end.toFixed(2)), duration: Number((end - start).toFixed(2)) });
+  };
+
+  return <>
+    <div className="time-ruler">{frameTimesForDuration(safeDuration, 9).map((value) => <span key={value}>{formatShortTime(value)}</span>)}</div>
+    <div className="thumbnail-track">{frames.length ? frames.map((frame) => <button key={`${videoUrl}-${frame.time}`} aria-label={`Select segment near ${formatTime(frame.time)}`} onClick={() => selectFrame(frame.time)}><img src={frame.url} alt={`Frame ${formatTime(frame.time)}`} /><span>{formatShortTime(frame.time)}</span></button>) : Array.from({ length: 10 }, (_, index) => <button key={index} disabled aria-label="Loading video frame"><span className="thumbnail-pending" /></button>)}{segment && <div className="selected-range" style={{ left: `${segment.start / safeDuration * 100}%`, width: `${segment.duration / safeDuration * 100}%` }}><b>{formatTime(segment.start)}</b><b>{formatTime(segment.end)}</b></div>}<div className="playhead" style={{ left: `${Math.min(safeDuration, Math.max(0, currentTime)) / safeDuration * 100}%` }} /></div>
+  </>;
+}
+
 function SessionGate({ onStart, error }: { onStart: (code: string) => Promise<void>; error: string }) {
   const [code, setCode] = useState("");
   const [submitting, setSubmitting] = useState(false);
@@ -486,7 +593,7 @@ function SessionGate({ onStart, error }: { onStart: (code: string) => Promise<vo
   </form></main>;
 }
 
-function SideNavigation({ page, hasSegment, hasGeneratedOutput, navigate, onExport }: { page: Page; hasSegment: boolean; hasGeneratedOutput: boolean; navigate: (page: Page) => void; onExport: () => void }) {
+function SideNavigation({ page, navigate, onExport }: { page: Page; navigate: (page: Page) => void; onExport: () => void }) {
   const items: Array<{ page: Page; label: string; icon: "create" | "text" | "motion" }> = [
     { page: "create", label: "Create", icon: "create" },
     { page: "text", label: "Text Edit", icon: "text" },
@@ -494,11 +601,7 @@ function SideNavigation({ page, hasSegment, hasGeneratedOutput, navigate, onExpo
   ];
   return <nav className="side-navigation" aria-label="Workspace navigation">
     <div className="brand-mark" title="MotionLab"><Icon name="brand" /></div>
-    <div className="nav-primary">{items.map((item) => {
-      const disabled = item.page === "create" ? false : !hasGeneratedOutput || !hasSegment;
-      const title = item.page !== "create" && !hasGeneratedOutput ? "Generate a video first" : item.page !== "create" && !hasSegment ? "Select a segment first" : item.label;
-      return <button key={item.page} className={page === item.page ? "active" : ""} disabled={disabled} onClick={() => navigate(item.page)} title={title}><Icon name={item.icon} /><span>{item.label}</span></button>;
-    })}</div>
+    <div className="nav-primary">{items.map((item) => <button key={item.page} className={page === item.page ? "active" : ""} onClick={() => navigate(item.page)} title={item.label}><Icon name={item.icon} /><span>{item.label}</span></button>)}</div>
     <div className="nav-divider" />
     <div className="nav-secondary">
       <button className={page === "versions" ? "active" : ""} onClick={() => navigate("versions")}><Icon name="versions" /><span>Versions</span></button>
@@ -755,115 +858,59 @@ function MotionFramePicker({
 }) {
   const availableVersions = versions.filter((version) => isDisplayableOutput(version.outputUrl) && version.outputType === "video");
   const [selectedVersionId, setSelectedVersionId] = useState(availableVersions[0]?.id ?? "");
-  const [duration, setDuration] = useState(TOTAL_DURATION);
   const [frameTime, setFrameTime] = useState(0);
+  const [selectedFrameUrl, setSelectedFrameUrl] = useState("");
   const [frameChoices, setFrameChoices] = useState<FrameChoice[]>([]);
+  const [loadingFrames, setLoadingFrames] = useState(false);
   const [capturing, setCapturing] = useState(false);
-  const videoRef = useRef<HTMLVideoElement>(null);
-  const thumbnailUrlsRef = useRef<string[]>([]);
-  const thumbnailBuildIdRef = useRef(0);
   const selectedVersion = availableVersions.find((version) => version.id === selectedVersionId) ?? availableVersions[0];
+  const activeFrameChoice = frameChoices.find((choice) => Math.abs(choice.time - frameTime) < 0.0001) ?? frameChoices[0] ?? null;
 
   useEffect(() => {
     if (!selectedVersionId && availableVersions[0]) setSelectedVersionId(availableVersions[0].id);
   }, [availableVersions, selectedVersionId]);
 
-  const clearFrameChoices = useCallback(() => {
-    thumbnailUrlsRef.current.forEach((url) => URL.revokeObjectURL(url));
-    thumbnailUrlsRef.current = [];
+  useEffect(() => {
+    if (!selectedVersion?.id) return;
+    let cancelled = false;
+    setLoadingFrames(true);
     setFrameChoices([]);
-  }, []);
+    setSelectedFrameUrl("");
+    setFrameTime(0);
+    void api.getVersionFrames(selectedVersion.id).then((response) => {
+      if (cancelled) return;
+      setFrameChoices(response.frames);
+      const firstFrame = response.frames[0];
+      if (firstFrame) {
+        setFrameTime(firstFrame.time);
+        setSelectedFrameUrl(firstFrame.url);
+      }
+    }).catch(() => {
+      if (!cancelled) setFrameChoices([]);
+    }).finally(() => {
+      if (!cancelled) setLoadingFrames(false);
+    });
+    return () => { cancelled = true; };
+  }, [selectedVersion?.id]);
 
-  useEffect(() => () => clearFrameChoices(), [clearFrameChoices]);
-  useEffect(() => {
-    clearFrameChoices();
-  }, [clearFrameChoices, selectedVersionId]);
-
-  useEffect(() => {
-    const video = videoRef.current;
-    if (!video || !Number.isFinite(frameTime)) return;
-    const nextTime = Math.max(0, Math.min(duration || TOTAL_DURATION, frameTime));
-    if (Math.abs(video.currentTime - nextTime) > 0.03) video.currentTime = nextTime;
-  }, [duration, frameTime, selectedVersionId]);
+  const selectExactFrame = (choice: FrameChoice) => {
+    setFrameTime(choice.time);
+    setSelectedFrameUrl(choice.url);
+  };
 
   const captureFrame = async () => {
-    const video = videoRef.current;
-    if (!video || !selectedVersion) return;
+    if (!selectedVersion || !activeFrameChoice || !selectedFrameUrl) return;
     setCapturing(true);
     try {
-      if (Math.abs(video.currentTime - frameTime) > 0.04) {
-        await new Promise<void>((resolveSeek) => {
-          const done = () => {
-            video.removeEventListener("seeked", done);
-            resolveSeek();
-          };
-          video.addEventListener("seeked", done);
-          video.currentTime = Math.max(0, Math.min(duration || TOTAL_DURATION, frameTime));
-        });
-      }
-      const canvas = document.createElement("canvas");
-      canvas.width = STAGE_VIEWBOX_WIDTH;
-      canvas.height = STAGE_VIEWBOX_HEIGHT;
-      const context = canvas.getContext("2d");
-      if (!context) throw new Error("Could not capture frame.");
-      context.drawImage(video, 0, 0, canvas.width, canvas.height);
-      const blob = await new Promise<Blob>((resolveBlob, rejectBlob) => {
-        canvas.toBlob((nextBlob) => nextBlob ? resolveBlob(nextBlob) : rejectBlob(new Error("Could not capture frame.")), "image/png");
-      });
-      const file = new File([blob], `${selectedVersion.id}-frame-${Math.round(frameTime * 1000)}.png`, { type: "image/png" });
-      onConfirm({ file, previewUrl: URL.createObjectURL(file), versionId: selectedVersion.id });
+      const response = await fetch(selectedFrameUrl);
+      if (!response.ok) throw new Error("Could not load selected frame.");
+      const blob = await response.blob();
+      const file = new File([blob], `${selectedVersion.id}-frame-${activeFrameChoice.index}.jpg`, { type: blob.type || "image/jpeg" });
+      onConfirm({ file, previewUrl: selectedFrameUrl, versionId: selectedVersion.id });
     } catch {
       onCancel();
     } finally {
       setCapturing(false);
-    }
-  };
-
-  const seekVideo = (video: HTMLVideoElement, time: number) => new Promise<void>((resolveSeek) => {
-    const nextTime = Math.max(0, Math.min(duration || TOTAL_DURATION, time));
-    if (Math.abs(video.currentTime - nextTime) < 0.03) {
-      resolveSeek();
-      return;
-    }
-    const done = () => {
-      video.removeEventListener("seeked", done);
-      resolveSeek();
-    };
-    video.addEventListener("seeked", done);
-    video.currentTime = nextTime;
-  });
-
-  const buildFrameChoices = async (video: HTMLVideoElement, nextDuration: number) => {
-    const buildId = thumbnailBuildIdRef.current + 1;
-    thumbnailBuildIdRef.current = buildId;
-    clearFrameChoices();
-    const safeDuration = Math.max(0.1, nextDuration || TOTAL_DURATION);
-    const times = Array.from({ length: 8 }, (_, index) => Math.min(safeDuration - 0.02, safeDuration * (index + 0.5) / 8));
-    const nextChoices: FrameChoice[] = [];
-    try {
-      for (const time of times) {
-        if (thumbnailBuildIdRef.current !== buildId) return;
-        await seekVideo(video, time);
-        const canvas = document.createElement("canvas");
-        canvas.width = 160;
-        canvas.height = 90;
-        const context = canvas.getContext("2d");
-        if (!context) continue;
-        context.drawImage(video, 0, 0, canvas.width, canvas.height);
-        const blob = await new Promise<Blob | null>((resolveBlob) => canvas.toBlob(resolveBlob, "image/jpeg", 0.82));
-        if (!blob) continue;
-        const url = URL.createObjectURL(blob);
-        thumbnailUrlsRef.current.push(url);
-        nextChoices.push({ time, url });
-      }
-      if (thumbnailBuildIdRef.current === buildId) {
-        setFrameChoices(nextChoices);
-        const firstTime = nextChoices[0]?.time ?? 0;
-        setFrameTime(firstTime);
-        await seekVideo(video, firstTime);
-      }
-    } catch {
-      if (thumbnailBuildIdRef.current === buildId) setFrameChoices([]);
     }
   };
 
@@ -883,21 +930,17 @@ function MotionFramePicker({
             </button>)}
           </div>
           <div className="frame-picker-main">
-            {selectedVersion && <video key={selectedVersion.id} ref={videoRef} src={selectedVersion.outputUrl} crossOrigin="anonymous" muted playsInline preload="auto" onLoadedMetadata={(event) => {
-              const nextDuration = Number.isFinite(event.currentTarget.duration) ? event.currentTarget.duration : TOTAL_DURATION;
-              setDuration(nextDuration);
-              setFrameTime(Math.min(frameTime, nextDuration));
-              void buildFrameChoices(event.currentTarget, nextDuration);
-            }} />}
-            <div className="frame-thumbnail-strip" aria-label="Choose frame thumbnail">
-              {frameChoices.length ? frameChoices.map((choice) => <button type="button" key={`${selectedVersion?.id}-${choice.time}`} className={Math.abs(choice.time - frameTime) < 0.05 ? "active" : ""} onClick={() => setFrameTime(choice.time)}>
-                <img src={choice.url} alt={`Frame at ${formatTime(choice.time)}`} />
-                <span>{formatTime(choice.time)}</span>
-              </button>) : Array.from({ length: 8 }, (_, index) => <span key={index} className="frame-thumbnail-loading" />)}
+            <div className="frame-selected-preview">
+              {selectedFrameUrl ? <img src={selectedFrameUrl} alt={`Selected frame ${formatTime(frameTime)}`} /> : <div className="selected-frame-empty large" />}
+              <div className="selected-frame-badge"><strong>Selected Frame</strong><span>{formatTime(frameTime)}</span></div>
+            </div>
+            <div className="selected-frame-summary">
+              {selectedFrameUrl ? <img src={selectedFrameUrl} alt={`Selected frame ${formatTime(frameTime)}`} /> : <div className="selected-frame-empty" />}
+              <div><strong>Frame {activeFrameChoice?.index ?? 1}</strong><span>{formatTime(frameTime)}</span><small>This exact frame will be sent as the Wan-Move image input.</small></div>
             </div>
             <label className="frame-time-control">
-              <span>{formatTime(frameTime)}</span>
-              <input type="range" min="0" max={Math.max(0.1, duration)} step="0.04" value={Math.min(frameTime, duration)} onChange={(event) => setFrameTime(Number(event.target.value))} />
+              <span>{loadingFrames ? "Loading" : formatTime(frameTime)}</span>
+              <input type="range" min="1" max={Math.max(1, frameChoices.length)} step="1" value={activeFrameChoice?.index ?? 1} onChange={(event) => { const choice = frameChoices[Number(event.target.value) - 1]; if (choice) selectExactFrame(choice); }} />
             </label>
           </div>
         </div>
@@ -924,6 +967,7 @@ function App() {
   const [reference, setReference] = useState<ReferenceId>("paper");
   const [referenceTab, setReferenceTab] = useState<"upload" | "presets">("upload");
   const [intent, setIntent] = useState("A sheet of paper is lifted by a sudden gust of wind, swirls in the air, and finally lands on the ground.");
+  const [initialDuration, setInitialDuration] = useState(4);
   const [instruction, setInstruction] = useState("Make the paper move slowly at first, then suddenly accelerate upward.");
   const [segment, setSegment] = useState<SelectedSegment | null>(() => {
     try { return JSON.parse(sessionStorage.getItem("motionlab-selected-segment") ?? "null") ?? { start: 2.1, end: 4.8, duration: 2.7 }; }
@@ -951,6 +995,7 @@ function App() {
   const [toast, setToast] = useState("");
   const [seedanceApiKey, setSeedanceApiKey] = useState(() => localStorage.getItem(SEEDANCE_API_KEY_STORAGE) ?? "");
   const [aiWorkflowApiKey, setAiWorkflowApiKey] = useState(() => localStorage.getItem(AI_WORKFLOW_API_KEY_STORAGE) ?? "");
+  const [aiWorkflowId, setAiWorkflowId] = useState(() => localStorage.getItem(AI_WORKFLOW_ID_STORAGE) ?? DEFAULT_RUNNINGHUB_WORKFLOW_ID);
   const [aiWorkflowPrompt, setAiWorkflowPrompt] = useState(() => localStorage.getItem(AI_WORKFLOW_PROMPT_STORAGE) ?? "");
   const [aiWorkflowNegativePrompt, setAiWorkflowNegativePrompt] = useState(() => localStorage.getItem(AI_WORKFLOW_NEGATIVE_PROMPT_STORAGE) ?? DEFAULT_NEGATIVE_PROMPT);
   const [workflowWidth, setWorkflowWidth] = useState(() => readStoredNumber(AI_WORKFLOW_WIDTH_STORAGE, DEFAULT_WORKFLOW_WIDTH));
@@ -980,12 +1025,10 @@ function App() {
   const currentVersion = versions.find((version) => version.id === activeVersion);
   const currentHasGeneratedOutput = isDisplayableOutput(currentVersion?.outputUrl);
   const navigate = useCallback((nextPage: Page) => {
-    if ((nextPage === "text" || nextPage === "motion") && !currentHasGeneratedOutput) { setToast("Generate a video in Create first."); nextPage = "create"; }
-    if ((nextPage === "text" || nextPage === "motion") && !segment) { setToast("Select a segment before editing."); nextPage = "create"; }
     const nextPath = pathForPage(nextPage);
     if (window.location.pathname !== nextPath) window.history.pushState({}, "", nextPath);
     setPage(nextPage);
-  }, [currentHasGeneratedOutput, segment, setPage, setToast]);
+  }, []);
 
   useEffect(() => {
     if (window.location.pathname === "/") window.history.replaceState({}, "", "/create");
@@ -995,9 +1038,6 @@ function App() {
   }, []);
   useEffect(() => { if (segment) sessionStorage.setItem("motionlab-selected-segment", JSON.stringify(segment)); else sessionStorage.removeItem("motionlab-selected-segment"); }, [segment]);
   useEffect(() => { sessionStorage.setItem("motionlab-version-segments", JSON.stringify(versionSegments)); }, [versionSegments]);
-  useEffect(() => {
-    if ((page === "text" || page === "motion") && !currentHasGeneratedOutput) navigate("create");
-  }, [currentHasGeneratedOutput, navigate, page]);
   useEffect(() => () => { if (referencePreviewUrl) URL.revokeObjectURL(referencePreviewUrl); }, [referencePreviewUrl]);
   useEffect(() => () => { if (motionReferencePreviewUrl) URL.revokeObjectURL(motionReferencePreviewUrl); }, [motionReferencePreviewUrl]);
   useEffect(() => () => { if (cropDraft?.url) URL.revokeObjectURL(cropDraft.url); }, [cropDraft?.url]);
@@ -1075,11 +1115,12 @@ function App() {
         settings: {
           seed: Math.floor(Math.random() * 2_147_483_647),
           steps: 20,
-          durationSeconds: mode === "initial" ? TOTAL_DURATION : segment?.duration ?? TOTAL_DURATION,
+          durationSeconds: mode === "initial" ? initialDuration : segment?.duration ?? initialDuration,
           width: workflowWidth,
           height: workflowHeight,
           frames: workflowFrames,
           frameRate: workflowFrameRate,
+          workflowId: mode === "motion_edit" ? aiWorkflowId.trim() : undefined,
         },
       });
     };
@@ -1227,8 +1268,9 @@ function App() {
 
   const updateSegment = (key: "start" | "end", value: number) => {
     const current = segment ?? { start: 0, end: 2.7, duration: 2.7 };
-    const nextStart = key === "start" ? Math.min(value, current.end - 0.2) : current.start;
-    const nextEnd = key === "end" ? Math.max(value, current.start + 0.2) : current.end;
+    const maxDuration = Math.max(0.2, mediaDuration || TOTAL_DURATION);
+    const nextStart = key === "start" ? Math.max(0, Math.min(value, current.end - 0.2, maxDuration - 0.2)) : Math.max(0, Math.min(current.start, maxDuration - 0.2));
+    const nextEnd = key === "end" ? Math.min(maxDuration, Math.max(value, current.start + 0.2)) : Math.min(maxDuration, Math.max(current.end, nextStart + 0.2));
     const next = { start: Number(nextStart.toFixed(2)), end: Number(nextEnd.toFixed(2)), duration: Number((nextEnd - nextStart).toFixed(2)) };
     setSegment(next); setTime(next.start);
   };
@@ -1253,6 +1295,7 @@ function App() {
   const saveAiWorkflowSettings = () => {
     const trimmedSeedanceKey = seedanceApiKey.trim();
     const trimmedKey = aiWorkflowApiKey.trim();
+    const trimmedWorkflowId = aiWorkflowId.trim();
     const trimmedPrompt = aiWorkflowPrompt.trim();
     const trimmedNegativePrompt = aiWorkflowNegativePrompt.trim();
     const nextWidth = clampWholeNumber(workflowWidth, DEFAULT_WORKFLOW_WIDTH, 64, 2048);
@@ -1263,6 +1306,8 @@ function App() {
     else localStorage.removeItem(SEEDANCE_API_KEY_STORAGE);
     if (trimmedKey) localStorage.setItem(AI_WORKFLOW_API_KEY_STORAGE, trimmedKey);
     else localStorage.removeItem(AI_WORKFLOW_API_KEY_STORAGE);
+    if (trimmedWorkflowId) localStorage.setItem(AI_WORKFLOW_ID_STORAGE, trimmedWorkflowId);
+    else localStorage.removeItem(AI_WORKFLOW_ID_STORAGE);
     if (trimmedPrompt) localStorage.setItem(AI_WORKFLOW_PROMPT_STORAGE, trimmedPrompt);
     else localStorage.removeItem(AI_WORKFLOW_PROMPT_STORAGE);
     if (trimmedNegativePrompt) localStorage.setItem(AI_WORKFLOW_NEGATIVE_PROMPT_STORAGE, trimmedNegativePrompt);
@@ -1273,6 +1318,7 @@ function App() {
     localStorage.setItem(AI_WORKFLOW_FRAME_RATE_STORAGE, String(nextFrameRate));
     setSeedanceApiKey(trimmedSeedanceKey);
     setAiWorkflowApiKey(trimmedKey);
+    setAiWorkflowId(trimmedWorkflowId);
     setAiWorkflowPrompt(trimmedPrompt);
     setAiWorkflowNegativePrompt(trimmedNegativePrompt);
     setWorkflowWidth(nextWidth);
@@ -1284,7 +1330,9 @@ function App() {
 
   const clearAiWorkflowApiKey = () => {
     localStorage.removeItem(AI_WORKFLOW_API_KEY_STORAGE);
+    localStorage.removeItem(AI_WORKFLOW_ID_STORAGE);
     setAiWorkflowApiKey("");
+    setAiWorkflowId(DEFAULT_RUNNINGHUB_WORKFLOW_ID);
     setShowApiKey(false);
     localStorage.removeItem(SEEDANCE_API_KEY_STORAGE);
     setSeedanceApiKey("");
@@ -1314,6 +1362,19 @@ function App() {
     else void target.requestFullscreen().catch(() => setToast("Fullscreen is not available in this browser"));
   };
 
+  const handleMediaDurationChange = useCallback((duration: number) => {
+    if (!Number.isFinite(duration) || duration <= 0) return;
+    setMediaDuration(duration);
+    setSegment((current) => {
+      if (!current || current.end <= duration) return current;
+      const nextDuration = Math.min(current.duration, duration);
+      const start = Math.max(0, Math.min(current.start, duration - Math.min(0.2, duration)));
+      const end = Math.min(duration, Math.max(start + 0.2, start + nextDuration));
+      return { start: Number(start.toFixed(2)), end: Number(end.toFixed(2)), duration: Number((end - start).toFixed(2)) };
+    });
+    setTime((current) => Math.max(0, Math.min(current, duration)));
+  }, []);
+
   if (session === undefined) return <main className="session-gate"><div className="loading-session">Loading study…</div></main>;
   if (session === null) return <SessionGate onStart={startParticipantSession} error={sessionError} />;
 
@@ -1329,7 +1390,7 @@ function App() {
   } : undefined;
 
   return <main className="app-shell">
-    <SideNavigation page={page} hasSegment={Boolean(segment)} hasGeneratedOutput={hasGeneratedOutput} navigate={navigate} onExport={exportState} />
+    <SideNavigation page={page} navigate={navigate} onExport={exportState} />
     <section className="app-main">
       <TopBar page={page} segment={segment} projectName={session.project.title} participant={session.participant.code} navigate={navigate} onExport={exportState} />
 
@@ -1342,25 +1403,25 @@ function App() {
             {referenceTab === "presets" && <div className="reference-thumbs">{referencePresets.map((preset) => <button key={preset.id} className={reference === preset.id ? "active" : ""} title={preset.label} onClick={() => { setReference(preset.id); setTargetId(subjectsByReference[preset.id][1].id); setMotionProperty("position"); }}><ReferenceArtwork variant={preset.id} compact /></button>)}</div>}
             <label className="replace-image"><input type="file" accept="image/png,image/jpeg,image/webp" onChange={(event) => { handleUpload(event.target.files?.[0]); event.currentTarget.value = ""; }} /><Icon name="export" /> {uploadedFileName ? "Replace Image" : "Upload Reference"}</label>
           </section>
-          <section className="panel initial-panel"><h2>INITIAL MOTION INTENT</h2><textarea aria-label="Initial motion intent" value={intent} onChange={(event) => setIntent(event.target.value)} /><button className="primary wide" disabled={!intent.trim() || actualBusy} onClick={() => void submitGeneration("initial")}>{actualBusy && lastMode === "initial" ? "Generating…" : activeVersion ? "Regenerate Motion" : "Generate Initial Motion"}</button>{renderStatus()}</section>
+          <section className="panel initial-panel"><h2>INITIAL MOTION INTENT</h2><textarea aria-label="Initial motion intent" value={intent} onChange={(event) => setIntent(event.target.value)} /><label className="duration-picker"><span>Duration</span><input aria-label="Initial motion duration seconds" type="number" min="4" max="15" step="1" value={initialDuration} onChange={(event) => setInitialDuration(Math.max(4, Math.min(15, Math.round(Number(event.target.value) || 4))))} /></label><button className="primary wide" disabled={!intent.trim() || actualBusy} onClick={() => void submitGeneration("initial")}>{actualBusy && lastMode === "initial" ? "Generating…" : activeVersion ? "Regenerate Motion" : "Generate Initial Motion"}</button>{renderStatus()}</section>
         </div>
         <div className="create-center">
-          <section ref={createPreviewRef} className="panel preview-panel"><div className="panel-title-row"><h2>MOTION PREVIEW</h2></div><MotionStage referencePreviewUrl={referencePreviewUrl} mode="create" playing={playing} currentTime={time} onTimeChange={setTime} onDurationChange={setMediaDuration} onPlayingChange={setPlaying} fitView={false} showPath={false} previewUrl={currentVersion?.outputUrl} previewType={currentVersion?.outputType} pending={!hasGeneratedOutput} />{hasGeneratedOutput && <PlaybackControls time={time} setTime={setTime} playing={playing} setPlaying={setPlaying} duration={mediaDuration} onFullscreen={() => toggleFullscreen(createPreviewRef.current)} />}</section>
+          <section ref={createPreviewRef} className="panel preview-panel"><div className="panel-title-row"><h2>MOTION PREVIEW</h2></div><MotionStage referencePreviewUrl={referencePreviewUrl} mode="create" playing={playing} currentTime={time} onTimeChange={setTime} onDurationChange={handleMediaDurationChange} onPlayingChange={setPlaying} fitView={false} showPath={false} previewUrl={currentVersion?.outputUrl} previewType={currentVersion?.outputType} pending={!hasGeneratedOutput} />{hasGeneratedOutput && <PlaybackControls time={time} setTime={setTime} playing={playing} setPlaying={setPlaying} duration={mediaDuration} onFullscreen={() => toggleFullscreen(createPreviewRef.current)} />}</section>
           <div className="create-lower">
-            <section className="panel segment-panel"><h2>SEGMENT SELECTION</h2><div className="time-ruler">{Array.from({ length: 9 }, (_, index) => <span key={index}>00:0{index}</span>)}</div><div className="thumbnail-track">{Array.from({ length: 10 }, (_, index) => <button key={index} aria-label={`Select segment near ${index + 1} seconds`} onClick={() => { const start = Math.min(6.1, index * 0.65); setSegment({ start, end: Number((start + 2.7).toFixed(2)), duration: 2.7 }); setTime(start); }}><span className="thumbnail-pending" /></button>)}{segment && <div className="selected-range" style={{ left: `${segment.start / TOTAL_DURATION * 100}%`, width: `${segment.duration / TOTAL_DURATION * 100}%` }}><b>{formatTime(segment.start)}</b><b>{formatTime(segment.end)}</b></div>}<div className="playhead" style={{ left: `${time / TOTAL_DURATION * 100}%` }} /></div><div className="range-controls"><label>Start<input aria-label="Segment start" type="range" min="0" max="7.7" step="0.1" value={segment?.start ?? 0} onChange={(event) => updateSegment("start", Number(event.target.value))} /></label><label>End<input aria-label="Segment end" type="range" min="0.2" max="8" step="0.1" value={segment?.end ?? 2.7} onChange={(event) => updateSegment("end", Number(event.target.value))} /></label></div></section>
-            <section className="panel edit-entry"><h2>EDIT THIS SEGMENT</h2>{segment ? <div className="segment-summary"><strong>{formatTime(segment.start)} <span>–</span> {formatTime(segment.end)}</strong><small>({segment.duration.toFixed(2)}s)</small></div> : <p className="empty-hint">Select a segment to continue.</p>}<div className="edit-entry-grid"><button disabled={!segment || !hasGeneratedOutput} onClick={() => navigate("text")} title={!hasGeneratedOutput ? "Generate a video first" : "Edit with Text"}><Icon name="text" /><span><strong>Edit with Text</strong><small>Describe how motion should change.</small></span></button><button disabled={!segment || !hasGeneratedOutput} onClick={() => navigate("motion")} title={!hasGeneratedOutput ? "Generate a video first" : "Edit with Motion"}><Icon name="motion" /><span><strong>Edit with Motion</strong><small>Perform and map the movement.</small></span></button></div></section>
+            <section className="panel segment-panel"><h2>SEGMENT SELECTION</h2><VideoFilmstrip videoUrl={currentVersion?.outputUrl} duration={mediaDuration} currentTime={time} segment={segment} onSeek={setTime} onSelectSegment={(nextSegment) => { setSegment(nextSegment); setTime(nextSegment.start); }} /><div className="range-controls"><label>Start<input aria-label="Segment start" type="range" min="0" max={Math.max(0.2, mediaDuration - 0.2)} step="0.1" value={segment?.start ?? 0} onChange={(event) => updateSegment("start", Number(event.target.value))} /></label><label>End<input aria-label="Segment end" type="range" min="0.2" max={mediaDuration} step="0.1" value={segment?.end ?? Math.min(2.7, mediaDuration)} onChange={(event) => updateSegment("end", Number(event.target.value))} /></label></div></section>
+            <section className="panel edit-entry"><h2>EDIT THIS SEGMENT</h2>{segment ? <div className="segment-summary"><strong>{formatTime(segment.start)} <span>–</span> {formatTime(segment.end)}</strong><small>({segment.duration.toFixed(2)}s)</small></div> : <p className="empty-hint">No segment selected yet.</p>}<div className="edit-entry-grid"><button onClick={() => navigate("text")} title="Edit with Text"><Icon name="text" /><span><strong>Edit with Text</strong><small>Describe how motion should change.</small></span></button><button onClick={() => navigate("motion")} title="Edit with Motion"><Icon name="motion" /><span><strong>Edit with Motion</strong><small>Perform and map the movement.</small></span></button></div></section>
           </div>
         </div>
         <aside className="panel help-panel"><h2>HOW TO START</h2><ol><li><span>1</span><div><strong>Upload Reference</strong><p>Upload an image, AI recognized subjects, and create the initial motion.</p></div></li><li><span>2</span><div><strong>Select Segment</strong><p>Choose the clip you want to edit on the timeline.</p></div></li><li><span>3</span><div><strong>Edit & Generate</strong><p>Use text or your hand movement to shape the result.</p></div></li></ol><div className="tips-card"><Icon name="spark" /><div><strong>TIPS</strong><p>Keep a segment focused. Short clips make motion edits easier to compare.</p></div></div></aside>
       </div>}
 
-      {page === "text" && segment && <div className="edit-workspace text-workspace page-workspace">
-        <section ref={textPreviewRef} className="panel focused-preview"><div className="panel-title-row"><h2>PREVIEW</h2><span className="version-pill">{textResultReady ? "Edited Version" : "Original"}</span></div><MotionStage referencePreviewUrl={referencePreviewUrl} mode="text" playing={playing} currentTime={time} segment={segment} onTimeChange={setTime} onDurationChange={setMediaDuration} onPlayingChange={setPlaying} fitView={false} showPath={false} previewUrl={currentVersion?.outputUrl} previewType={currentVersion?.outputType} />{hasGeneratedOutput && <PlaybackControls time={time} setTime={setTime} playing={playing} setPlaying={setPlaying} duration={mediaDuration} segment={segment} onFullscreen={() => toggleFullscreen(textPreviewRef.current)} />}</section>
+      {page === "text" && <div className="edit-workspace text-workspace page-workspace">
+        <section ref={textPreviewRef} className="panel focused-preview"><div className="panel-title-row"><h2>PREVIEW</h2><span className="version-pill">{hasGeneratedOutput ? textResultReady ? "Edited Version" : "Original" : "Empty"}</span></div><MotionStage referencePreviewUrl={hasGeneratedOutput ? referencePreviewUrl : undefined} mode="text" playing={playing} currentTime={time} segment={segment} onTimeChange={setTime} onDurationChange={handleMediaDurationChange} onPlayingChange={setPlaying} fitView={false} showPath={false} previewUrl={currentVersion?.outputUrl} previewType={currentVersion?.outputType} pending={!hasGeneratedOutput} />{hasGeneratedOutput && <PlaybackControls time={time} setTime={setTime} playing={playing} setPlaying={setPlaying} duration={mediaDuration} segment={segment} onFullscreen={() => toggleFullscreen(textPreviewRef.current)} />}</section>
         <aside className="panel instruction-panel"><h2>TEXT INSTRUCTION</h2><div className="textarea-wrap"><textarea aria-label="Text instruction" maxLength={500} value={instruction} onChange={(event) => setInstruction(event.target.value)} /><small>{instruction.length}/500</small></div>{renderStatus()}<div className="instruction-actions">{!textResultReady ? <button className="primary wide" disabled={!instruction.trim() || actualBusy || !hasGeneratedOutput} onClick={() => void submitGeneration("text_edit")}>{actualBusy && lastMode === "text_edit" ? "Generating…" : "Generate Text Edit"}</button> : <><button className="wide" disabled={actualBusy} onClick={() => { setTextResultReady(false); void submitGeneration("text_edit"); }}>Try Another Version</button><button className="primary wide" onClick={() => { setToast("Text edit applied"); navigate("create"); }}>Apply to Segment</button></>}</div></aside>
       </div>}
 
-      {page === "motion" && segment && <div className="edit-workspace motion-workspace page-workspace">
-        <section ref={motionPreviewRef} className="panel focused-preview motion-focused"><div className="panel-title-row"><h2>MOTION PREVIEW</h2><div className="preview-toolbar"><button onClick={() => setMotionFramePickerOpen(true)}>Choose Frame</button><button className={showPath ? "active" : ""} onClick={() => setShowPath(!showPath)}>{showPath ? "Hide Path" : "Show Path"}</button></div></div><div className="motion-stage-wrap"><MotionStage referencePreviewUrl={motionReferenceInputUrl} mode="motion" playing={playing} currentTime={time} segment={segment} onTimeChange={setTime} onDurationChange={setMediaDuration} onPlayingChange={setPlaying} fitView={false} showPath={showPath} previewUrl={motionGeneratedOutput ? currentVersion?.outputUrl : undefined} previewType={currentVersion?.outputType} gestureTracks={drawnGestureTracks} trackedHands={trackedHands} selectedPath={selectedPath} onSelectPath={setSelectedPath} /></div>{motionGeneratedOutput && <PlaybackControls time={time} setTime={setTime} playing={playing} setPlaying={setPlaying} duration={mediaDuration} segment={segment} onFullscreen={() => toggleFullscreen(motionPreviewRef.current)} />}<div className="path-actions"><button onClick={deleteSelectedPath} disabled={!selectedPath}>Delete Path</button></div>{renderStatus()}</section>
+      {page === "motion" && <div className="edit-workspace motion-workspace page-workspace">
+        <section ref={motionPreviewRef} className="panel focused-preview motion-focused"><div className="panel-title-row"><h2>MOTION PREVIEW</h2><div className="preview-toolbar"><button onClick={() => setMotionFramePickerOpen(true)}>Choose Frame</button><button className={showPath ? "active" : ""} onClick={() => setShowPath(!showPath)}>{showPath ? "Hide Path" : "Show Path"}</button></div></div><div className="motion-stage-wrap"><MotionStage referencePreviewUrl={hasGeneratedOutput ? motionReferenceInputUrl : undefined} mode="motion" playing={playing} currentTime={time} segment={segment} onTimeChange={setTime} onDurationChange={handleMediaDurationChange} onPlayingChange={setPlaying} fitView={false} showPath={showPath} previewUrl={motionGeneratedOutput ? currentVersion?.outputUrl : undefined} previewType={currentVersion?.outputType} gestureTracks={drawnGestureTracks} trackedHands={trackedHands} selectedPath={selectedPath} onSelectPath={setSelectedPath} pending={!hasGeneratedOutput && !motionReferencePreviewUrl} /></div>{motionGeneratedOutput && <PlaybackControls time={time} setTime={setTime} playing={playing} setPlaying={setPlaying} duration={mediaDuration} segment={segment} onFullscreen={() => toggleFullscreen(motionPreviewRef.current)} />}<div className="path-actions"><button onClick={deleteSelectedPath} disabled={!selectedPath}>Delete Path</button></div>{renderStatus()}</section>
         <aside className="panel mapping-inspector">
           <section><h2><span>1</span> CONTROL HAND</h2><div className="hand-mode-grid">{([
             ["left", "Left Hand"],
@@ -1410,6 +1471,10 @@ function App() {
             </div>
           </label>
           <label className="settings-field">
+            <span>RunningHub Workflow ID</span>
+            <input aria-label="RunningHub workflow ID" type="text" inputMode="numeric" value={aiWorkflowId} onChange={(event) => setAiWorkflowId(event.target.value)} placeholder={DEFAULT_RUNNINGHUB_WORKFLOW_ID} autoComplete="off" spellCheck={false} />
+          </label>
+          <label className="settings-field">
             <span>Prompt</span>
             <textarea className="settings-prompt" aria-label="RunningHub Wan-Move prompt" value={aiWorkflowPrompt} onChange={(event) => setAiWorkflowPrompt(event.target.value)} placeholder="Describe the motion and visual result for Wan-Move" />
           </label>
@@ -1437,7 +1502,7 @@ function App() {
           </div>
           <div className="settings-actions">
             <button className="primary" onClick={saveAiWorkflowSettings}>Save Settings</button>
-            <button onClick={clearAiWorkflowApiKey} disabled={!aiWorkflowApiKey && !seedanceApiKey}>Clear</button>
+            <button onClick={clearAiWorkflowApiKey} disabled={!aiWorkflowApiKey && !seedanceApiKey && aiWorkflowId === DEFAULT_RUNNINGHUB_WORKFLOW_ID}>Clear</button>
           </div>
         </section>
       </section>}
@@ -1481,7 +1546,6 @@ function App() {
       versions={versions}
       onCancel={() => {
         setMotionFramePickerOpen(false);
-        if (!motionReferencePreviewUrl) navigate("create");
       }}
       onConfirm={({ file, previewUrl, versionId }) => {
         if (motionReferencePreviewUrl) URL.revokeObjectURL(motionReferencePreviewUrl);

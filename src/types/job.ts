@@ -32,6 +32,7 @@ export interface CreateJobInput {
     height?: number;
     frames?: number;
     frameRate?: number;
+    workflowId?: string;
   };
 }
 
