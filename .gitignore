@@ -5,6 +5,7 @@ dist/
 .env.local
 .env.development.local
 .env.production.local
+backend/storage/
 
 *.log
 .DS_Store
