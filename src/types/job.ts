@@ -33,6 +33,7 @@ export interface CreateJobInput {
     frames?: number;
     frameRate?: number;
     workflowId?: string;
+    seedanceModel?: string;
   };
 }
 

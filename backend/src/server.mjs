@@ -1,6 +1,6 @@
 import { createServer } from "node:http";
 import { createReadStream } from "node:fs";
-import { mkdir, readFile, readdir, stat, writeFile } from "node:fs/promises";
+import { mkdir, readFile, readdir, rm, stat, unlink, writeFile } from "node:fs/promises";
 import { spawn } from "node:child_process";
 import { basename, extname, resolve } from "node:path";
 import { Readable } from "node:stream";
@@ -20,12 +20,17 @@ const config = {
   frontendOrigin: String(process.env.FRONTEND_ORIGIN || "http://localhost:5173"),
   runningHubBaseUrl: String(process.env.RUNNINGHUB_BASE_URL || "https://www.runninghub.cn").replace(/\/$/, ""),
   runningHubApiKey: String(process.env.RUNNINGHUB_API_KEY || "").trim(),
-  runningHubWorkflowId: String(process.env.RUNNINGHUB_WAN_MOVE_WORKFLOW_ID || "2077946650525528065").trim(),
+  runningHubWorkflowId: String(process.env.RUNNINGHUB_WAN_MOVE_WORKFLOW_ID || "2072960520847712257").trim(),
   runningHubInstanceType: String(process.env.RUNNINGHUB_INSTANCE_TYPE || "plus").trim(),
   arkBaseUrl: String(process.env.ARK_BASE_URL || "https://ark.cn-beijing.volces.com").replace(/\/$/, ""),
   arkApiKey: String(process.env.ARK_API_KEY || "").trim(),
   seedanceModel: String(process.env.SEEDANCE_MODEL || "doubao-seedance-2-0-260128").trim(),
 };
+
+const seedanceModels = new Set([
+  "doubao-seedance-2-0-260128",
+  "doubao-seedance-2-0-mini-260615",
+]);
 
 const sessions = new Map();
 const assets = new Map();
@@ -98,7 +103,7 @@ function applyCors(req, res) {
     res.setHeader("vary", "Origin");
   }
   res.setHeader("access-control-allow-credentials", "true");
-  res.setHeader("access-control-allow-methods", "GET,POST,OPTIONS");
+  res.setHeader("access-control-allow-methods", "GET,POST,DELETE,OPTIONS");
   res.setHeader("access-control-allow-headers", "content-type,x-client-request-id,x-runninghub-api-key,x-seedance-api-key");
 }
 
@@ -277,6 +282,12 @@ function versionForJob(input, job, outputUrl, outputType = "video", mimeType = "
   };
 }
 
+async function deleteVersionFiles(version) {
+  const outputName = safeName(version.fileName || basename(version.outputUrl || ""), "");
+  if (outputName) await unlink(resolve(outputDir, outputName)).catch(() => undefined);
+  await rm(resolve(frameDir, safeName(version.id, "version")), { recursive: true, force: true }).catch(() => undefined);
+}
+
 function extractGestureTracks(gesture) {
   return [gesture?.leftHand, gesture?.rightHand].flatMap((hand) => {
     if (!hand) return [];
@@ -310,7 +321,8 @@ function workflowSettings(input) {
     if (!Number.isFinite(number)) return fallback;
     return Math.max(min, Math.min(max, Math.round(number)));
   };
-  const workflowId = String(settings.workflowId || config.runningHubWorkflowId).trim();
+  const rawWorkflowId = String(settings.workflowId || config.runningHubWorkflowId).trim();
+  const workflowId = rawWorkflowId.match(/\/workflow\/(\d+)/)?.[1] || rawWorkflowId;
   return {
     width: whole(settings.width, 848, 64, 2048),
     height: whole(settings.height, 480, 64, 2048),
@@ -362,12 +374,16 @@ function runningHubError(result, fallback) {
   return raw;
 }
 
+function isRunningHubWorkflowFailure(error) {
+  return /WORKFLOW_NOT_EXISTS|WORKFLOW_NOT_SAVED_OR_NOT_RUNNING|工作流运行失败|workflow.*fail|task.*fail|运行失败/i.test(String(error?.message || error || ""));
+}
+
 async function runningHubJson(path, body, apiKey) {
   const response = await fetch(`${config.runningHubBaseUrl}${path}`, {
     method: "POST",
     headers: {
-      authorization: `Bearer ${apiKey}`,
-      "content-type": "application/json",
+      Authorization: `Bearer ${apiKey}`,
+      "Content-Type": "application/json",
     },
     body: JSON.stringify(body),
   });
@@ -382,7 +398,7 @@ async function uploadRunningHubImage(asset, apiKey) {
   form.append("file", new Blob([buffer], { type: asset.mimeType }), asset.originalName);
   const response = await fetch(`${config.runningHubBaseUrl}/openapi/v2/media/upload/binary`, {
     method: "POST",
-    headers: { authorization: `Bearer ${apiKey}` },
+    headers: { Authorization: `Bearer ${apiKey}` },
     body: form,
   });
   const result = await response.json().catch(() => ({}));
@@ -438,6 +454,11 @@ function isSeedanceDurationError(error) {
   return message.includes("duration") && (message.includes("not valid") || message.includes("invalid") || message.includes("无效"));
 }
 
+function normalizeSeedanceModel(model) {
+  const requested = String(model || config.seedanceModel).trim();
+  return seedanceModels.has(requested) ? requested : "doubao-seedance-2-0-260128";
+}
+
 async function seedanceJson(path, options, apiKey) {
   const response = await fetch(`${config.arkBaseUrl}${path}`, {
     ...options,
@@ -452,9 +473,9 @@ async function seedanceJson(path, options, apiKey) {
   return result;
 }
 
-async function createSeedanceTask({ content, duration }, apiKey) {
+async function createSeedanceTask({ content, duration, model }, apiKey) {
   const body = {
-    model: config.seedanceModel,
+    model: normalizeSeedanceModel(model),
     content,
     generate_audio: true,
     ratio: "16:9",
@@ -503,6 +524,7 @@ function normalizeSeedanceDuration(value) {
 async function runSeedance(input, apiKey, job) {
   if (!apiKey) throw new Error("请先在 Setting 中填写 Doubao Seedance API Key。");
   const duration = normalizeSeedanceDuration(input?.settings?.durationSeconds);
+  const model = normalizeSeedanceModel(input?.settings?.seedanceModel);
   const prompt = [input.brief, input.instruction].filter(Boolean).join("\n").trim();
   if (!prompt) throw new Error("缺少 Seedance 提示词。");
 
@@ -538,14 +560,14 @@ async function runSeedance(input, apiKey, job) {
 
   let createResult;
   try {
-    createResult = await createSeedanceTask({ content, duration }, apiKey);
+    createResult = await createSeedanceTask({ content, duration, model }, apiKey);
   } catch (error) {
     if (!isSeedanceDurationError(error)) throw error;
     try {
-      createResult = await createSeedanceTask({ content, duration: 5 }, apiKey);
+      createResult = await createSeedanceTask({ content, duration: 5, model }, apiKey);
     } catch (fallbackError) {
       if (!isSeedanceDurationError(fallbackError)) throw fallbackError;
-      createResult = await createSeedanceTask({ content }, apiKey);
+      createResult = await createSeedanceTask({ content, model }, apiKey);
     }
   }
   const taskId = seedanceTaskId(createResult);
@@ -596,30 +618,58 @@ async function runRunningHub(input, apiKey, job) {
     { nodeId: "90", fieldName: "frame_rate", fieldValue: settings.frameRate },
     { nodeId: "92", fieldName: "frame_rate", fieldValue: settings.frameRate },
   ];
-  const createResult = await runningHubJson("/task/openapi/create", {
-    apiKey,
-    workflowId: settings.workflowId,
-    instanceType: config.runningHubInstanceType,
-    nodeInfoList,
-  }, apiKey);
-  const taskId = createResult?.data?.taskId || createResult?.taskId;
-  if (!taskId) throw new Error(runningHubError(createResult, "RunningHub 没有返回任务 ID。"));
+  const stableNodeInfoList = [
+    { nodeId: "58", fieldName: "image", fieldValue: uploadedImage },
+    { nodeId: "68", fieldName: "width", fieldValue: settings.width },
+    { nodeId: "68", fieldName: "height", fieldValue: settings.height },
+    { nodeId: "16", fieldName: "positive_prompt", fieldValue: prompt },
+    { nodeId: "77", fieldName: "points_store", fieldValue: spline.pointsStore },
+    { nodeId: "77", fieldName: "coordinates", fieldValue: spline.coordinates },
+    { nodeId: "77", fieldName: "mask_width", fieldValue: settings.width },
+    { nodeId: "77", fieldName: "mask_height", fieldValue: settings.height },
+  ];
 
-  const deadline = Date.now() + 35 * 60 * 1000;
-  while (Date.now() < deadline) {
-    await new Promise((resolveTimer) => setTimeout(resolveTimer, 5000));
-    const query = await runningHubJson("/openapi/v2/query", { taskId }, apiKey);
-    const status = String(query?.status || query?.data?.status || "").toUpperCase();
-    if (status === "FAILED" || query?.errorCode) throw new Error(runningHubError(query, "RunningHub 任务失败。"));
-    if (status === "SUCCESS") {
-      const results = Array.isArray(query.results) ? query.results : Array.isArray(query?.data?.results) ? query.data.results : [];
-      const videos = results.filter((item) => item?.url && /video|mp4|mov|webm/i.test(String(item.outputType || item.url)));
-      const preferred = videos.find((item) => String(item.nodeId || "") === "92") || videos.at(-1);
-      if (!preferred?.url) throw new Error("RunningHub 任务完成，但没有返回视频。");
-      return downloadRunningHubOutput(preferred.url, job);
+  const runWorkflow = async (workflowId, nodes) => {
+    const createResult = await runningHubJson("/task/openapi/create", {
+      apiKey,
+      workflowId,
+      instanceType: config.runningHubInstanceType,
+      nodeInfoList: nodes,
+    }, apiKey);
+    const taskId = createResult?.data?.taskId || createResult?.taskId;
+    if (!taskId) throw new Error(runningHubError(createResult, "RunningHub 没有返回任务 ID。"));
+    job.remoteTaskId = taskId;
+    job.remoteWorkflowId = workflowId;
+    void saveState();
+
+    const deadline = Date.now() + 35 * 60 * 1000;
+    while (Date.now() < deadline) {
+      await new Promise((resolveTimer) => setTimeout(resolveTimer, 5000));
+      const query = await runningHubJson("/openapi/v2/query", { taskId }, apiKey);
+      const status = String(query?.status || query?.data?.status || "").toUpperCase();
+      if (status === "FAILED" || query?.errorCode) {
+        throw new Error(`${runningHubError(query, "RunningHub 任务失败。")}（RunningHub taskId: ${taskId}）`);
+      }
+      if (status === "SUCCESS") {
+        const results = Array.isArray(query.results) ? query.results : Array.isArray(query?.data?.results) ? query.data.results : [];
+        const videos = results.filter((item) => item?.url && /video|mp4|mov|webm/i.test(String(item.outputType || item.url)));
+        const preferred = videos.find((item) => String(item.nodeId || "") === "92") || videos.at(-1);
+        if (!preferred?.url) throw new Error(`RunningHub 任务完成，但没有返回视频。（RunningHub taskId: ${taskId}）`);
+        return downloadRunningHubOutput(preferred.url, job);
+      }
     }
+    throw new Error(`RunningHub 生成超过 35 分钟，已停止等待。（RunningHub taskId: ${taskId}）`);
+  };
+
+  const defaultWorkflowId = String(config.runningHubWorkflowId).trim();
+  const primaryNodeInfoList = settings.workflowId === defaultWorkflowId ? stableNodeInfoList : nodeInfoList;
+
+  try {
+    return await runWorkflow(settings.workflowId, primaryNodeInfoList);
+  } catch (error) {
+    if (settings.workflowId === defaultWorkflowId || !isRunningHubWorkflowFailure(error)) throw error;
+    return runWorkflow(defaultWorkflowId, stableNodeInfoList);
   }
-  throw new Error("RunningHub 生成超过 35 分钟，已停止等待。");
 }
 
 async function runJob(job, input, keys) {
@@ -639,6 +689,7 @@ async function runJob(job, input, keys) {
     const version = versionForJob(input, job, result.outputUrl, "video", result.mimeType || "video/mp4", {
       remoteOutputUrl: result.remoteOutputUrl,
       provider: input.mode === "motion_edit" ? "runninghub" : "seedance",
+      model: input.mode === "motion_edit" ? null : normalizeSeedanceModel(input?.settings?.seedanceModel),
     });
     versions.set(version.id, version);
     setJobStatus(job, "SUCCEEDED", { completedAt: nowIso() });
@@ -740,8 +791,38 @@ async function handleApi(req, res, pathname) {
   if (req.method === "GET" && versionsMatch) {
     const projectId = decodeURIComponent(versionsMatch[1]);
     ensureProjectSession(projectId);
-    const list = [...versions.values()].filter((version) => version.projectId === projectId).sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+    const list = [...versions.values()].filter((version) => version.projectId === projectId && !version.archivedAt).sort((a, b) => b.createdAt.localeCompare(a.createdAt));
     return json(res, 200, { versions: list });
+  }
+
+  const archivedVersionsMatch = pathname.match(/^\/api\/projects\/([^/]+)\/versions\/archived$/);
+  if (req.method === "GET" && archivedVersionsMatch) {
+    const projectId = decodeURIComponent(archivedVersionsMatch[1]);
+    ensureProjectSession(projectId);
+    const list = [...versions.values()].filter((version) => version.projectId === projectId && version.archivedAt).sort((a, b) => String(b.archivedAt).localeCompare(String(a.archivedAt)));
+    return json(res, 200, { versions: list });
+  }
+
+  const archiveVersionMatch = pathname.match(/^\/api\/versions\/([^/]+)\/archive$/);
+  if (req.method === "POST" && archiveVersionMatch) {
+    const versionId = decodeURIComponent(archiveVersionMatch[1]);
+    const version = versions.get(versionId);
+    if (!version) return error(res, 404, "VERSION_NOT_FOUND", "版本不存在。");
+    version.archivedAt = nowIso();
+    await saveState();
+    return json(res, 200, { version });
+  }
+
+  const deleteVersionMatch = pathname.match(/^\/api\/versions\/([^/]+)$/);
+  if (req.method === "DELETE" && deleteVersionMatch) {
+    const versionId = decodeURIComponent(deleteVersionMatch[1]);
+    const version = versions.get(versionId);
+    if (!version) return error(res, 404, "VERSION_NOT_FOUND", "版本不存在。");
+    versions.delete(versionId);
+    for (const job of jobs.values()) if (job.versionId === versionId) delete job.versionId;
+    await deleteVersionFiles(version);
+    await saveState();
+    return json(res, 200, { ok: true });
   }
 
   const versionFramesMatch = pathname.match(/^\/api\/versions\/([^/]+)\/frames$/);

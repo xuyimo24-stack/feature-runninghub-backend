@@ -14,6 +14,8 @@ export interface CreateJobResponse { job: Job }
 export interface GetJobResponse { job: Job; version: MotionVersion | null }
 export interface CancelJobResponse { job: Job }
 export interface GetVersionsResponse { versions: MotionVersion[] }
+export interface VersionActionResponse { version: MotionVersion }
+export interface DeleteVersionResponse { ok: true }
 export interface ExtractedFrame {
   index: number;
   time: number;
@@ -35,6 +37,9 @@ export interface ApiService {
   getJob(jobId: string, options?: { signal?: AbortSignal }): Promise<GetJobResponse>;
   cancelJob(jobId: string): Promise<CancelJobResponse>;
   getProjectVersions(projectId: string): Promise<GetVersionsResponse>;
+  getArchivedVersions(projectId: string): Promise<GetVersionsResponse>;
+  archiveVersion(versionId: string): Promise<VersionActionResponse>;
+  deleteVersion(versionId: string): Promise<DeleteVersionResponse>;
   getVersionFrames(versionId: string): Promise<GetVersionFramesResponse>;
   logEvent(input: LogEventInput): Promise<void>;
 }

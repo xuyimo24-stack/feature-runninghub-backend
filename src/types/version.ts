@@ -18,5 +18,7 @@ export interface MotionVersion {
   fileName?: string;
   remoteOutputUrl?: string | null;
   provider?: "seedance" | "runninghub" | string;
+  model?: string | null;
+  archivedAt?: string | null;
   createdAt: string;
 }

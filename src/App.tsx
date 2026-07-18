@@ -6,7 +6,7 @@ import { useParticipantSession } from "./hooks/useParticipantSession";
 import { useProjectVersions } from "./hooks/useProjectVersions";
 import { JOB_STATUS_LABELS, type GestureData, type GesturePoint, type GetJobResponse, type JobMode, type MotionVersion } from "./types";
 import { createClientRequestId } from "./utils/create-client-request-id";
-import { AI_WORKFLOW_API_KEY_STORAGE, AI_WORKFLOW_FRAME_RATE_STORAGE, AI_WORKFLOW_FRAMES_STORAGE, AI_WORKFLOW_HEIGHT_STORAGE, AI_WORKFLOW_ID_STORAGE, AI_WORKFLOW_NEGATIVE_PROMPT_STORAGE, AI_WORKFLOW_PROMPT_STORAGE, AI_WORKFLOW_WIDTH_STORAGE, SEEDANCE_API_KEY_STORAGE } from "./utils/ai-workflow-api-key";
+import { AI_WORKFLOW_API_KEY_STORAGE, AI_WORKFLOW_FRAME_RATE_STORAGE, AI_WORKFLOW_FRAMES_STORAGE, AI_WORKFLOW_HEIGHT_STORAGE, AI_WORKFLOW_ID_STORAGE, AI_WORKFLOW_NEGATIVE_PROMPT_STORAGE, AI_WORKFLOW_PROMPT_STORAGE, AI_WORKFLOW_WIDTH_STORAGE, SEEDANCE_API_KEY_STORAGE, SEEDANCE_MODEL_STORAGE } from "./utils/ai-workflow-api-key";
 import { exportProjectJson } from "./utils/export-project-json";
 
 type Page = "create" | "text" | "motion" | "versions" | "settings";
@@ -66,7 +66,20 @@ const DEFAULT_WORKFLOW_WIDTH = 848;
 const DEFAULT_WORKFLOW_HEIGHT = 480;
 const DEFAULT_WORKFLOW_FRAMES = 81;
 const DEFAULT_WORKFLOW_FRAME_RATE = 16;
-const DEFAULT_RUNNINGHUB_WORKFLOW_ID = "2077946650525528065";
+const DEFAULT_RUNNINGHUB_WORKFLOW_ID = "2072960520847712257";
+const DEFAULT_SEEDANCE_MODEL = "doubao-seedance-2-0-260128";
+const SEEDANCE_MODELS = [
+  { id: "doubao-seedance-2-0-260128", label: "Doubao Seedance 2.0" },
+  { id: "doubao-seedance-2-0-mini-260615", label: "Doubao Seedance 2.0 Mini" },
+];
+
+function normalizeRunningHubWorkflowId(value: string) {
+  const trimmed = value.trim();
+  const workflowMatch = trimmed.match(/\/workflow\/(\d+)/);
+  if (workflowMatch) return workflowMatch[1];
+  const numberMatch = trimmed.match(/^\d{10,}$/);
+  return numberMatch ? numberMatch[0] : "";
+}
 
 function readStoredNumber(key: string, fallback: number) {
   const value = Number(localStorage.getItem(key));
@@ -994,6 +1007,7 @@ function App() {
   const [jobError, setJobError] = useState<{ code: string; message: string } | null>(null);
   const [toast, setToast] = useState("");
   const [seedanceApiKey, setSeedanceApiKey] = useState(() => localStorage.getItem(SEEDANCE_API_KEY_STORAGE) ?? "");
+  const [seedanceModel, setSeedanceModel] = useState(() => localStorage.getItem(SEEDANCE_MODEL_STORAGE) ?? DEFAULT_SEEDANCE_MODEL);
   const [aiWorkflowApiKey, setAiWorkflowApiKey] = useState(() => localStorage.getItem(AI_WORKFLOW_API_KEY_STORAGE) ?? "");
   const [aiWorkflowId, setAiWorkflowId] = useState(() => localStorage.getItem(AI_WORKFLOW_ID_STORAGE) ?? DEFAULT_RUNNINGHUB_WORKFLOW_ID);
   const [aiWorkflowPrompt, setAiWorkflowPrompt] = useState(() => localStorage.getItem(AI_WORKFLOW_PROMPT_STORAGE) ?? "");
@@ -1016,6 +1030,8 @@ function App() {
   const [drawnGestureTracks, setDrawnGestureTracks] = useState<GestureTracks>({});
   const [trackedHands, setTrackedHands] = useState<TrackedHand[]>([]);
   const [selectedPath, setSelectedPath] = useState<SelectedPath>(null);
+  const [archivedVersions, setArchivedVersions] = useState<MotionVersion[]>([]);
+  const [archivedVersionsOpen, setArchivedVersionsOpen] = useState(false);
   const smoothing = 40;
   const sensitivity = 55;
   const { versions, refresh: refreshVersions } = useProjectVersions(session?.project.id);
@@ -1024,6 +1040,10 @@ function App() {
   const selectedTarget = detectedSubjects.find((subject) => subject.id === targetId) ?? detectedSubjects[1];
   const currentVersion = versions.find((version) => version.id === activeVersion);
   const currentHasGeneratedOutput = isDisplayableOutput(currentVersion?.outputUrl);
+  const refreshArchivedVersions = useCallback(async () => {
+    if (!session?.project.id) return;
+    setArchivedVersions((await api.getArchivedVersions(session.project.id)).versions);
+  }, [session]);
   const navigate = useCallback((nextPage: Page) => {
     const nextPath = pathForPage(nextPage);
     if (window.location.pathname !== nextPath) window.history.pushState({}, "", nextPath);
@@ -1048,6 +1068,7 @@ function App() {
     setMediaDuration(TOTAL_DURATION);
   }, [activeVersion]);
   useEffect(() => { if (!toast) return undefined; const id = window.setTimeout(() => setToast(""), 2400); return () => window.clearTimeout(id); }, [toast]);
+  useEffect(() => { if (page === "settings") void refreshArchivedVersions(); }, [page, refreshArchivedVersions]);
 
   const onJobSettled = useCallback((result: GetJobResponse) => {
     if (result.job.status === "SUCCEEDED") {
@@ -1093,6 +1114,7 @@ function App() {
     if (mode === "motion_edit" && !motionReferenceFile && !motionReferenceAssetId) { setToast("Choose a version frame first."); setMotionFramePickerOpen(true); return; }
     if (mode === "motion_edit" && !gestureDraft.leftHand && !gestureDraft.rightHand) { setToast("Pinch and draw a trajectory first."); return; }
     if (mode === "motion_edit" && !aiWorkflowApiKey.trim()) { setToast("Add RunningHub API key in Setting first."); return; }
+    const runningHubWorkflowId = normalizeRunningHubWorkflowId(aiWorkflowId) || DEFAULT_RUNNINGHUB_WORKFLOW_ID;
     setJobError(null); setLastMode(mode); setSubmitting(true);
     const createGenerationJob = async (forceReferenceUpload = false) => {
       const uploadFile = mode === "motion_edit" ? motionReferenceFile : pendingFile;
@@ -1120,7 +1142,8 @@ function App() {
           height: workflowHeight,
           frames: workflowFrames,
           frameRate: workflowFrameRate,
-          workflowId: mode === "motion_edit" ? aiWorkflowId.trim() : undefined,
+          workflowId: mode === "motion_edit" ? runningHubWorkflowId : undefined,
+          seedanceModel: mode === "initial" || mode === "text_edit" ? seedanceModel : undefined,
         },
       });
     };
@@ -1294,8 +1317,9 @@ function App() {
 
   const saveAiWorkflowSettings = () => {
     const trimmedSeedanceKey = seedanceApiKey.trim();
+    const nextSeedanceModel = SEEDANCE_MODELS.some((model) => model.id === seedanceModel) ? seedanceModel : DEFAULT_SEEDANCE_MODEL;
     const trimmedKey = aiWorkflowApiKey.trim();
-    const trimmedWorkflowId = aiWorkflowId.trim();
+    const trimmedWorkflowId = normalizeRunningHubWorkflowId(aiWorkflowId);
     const trimmedPrompt = aiWorkflowPrompt.trim();
     const trimmedNegativePrompt = aiWorkflowNegativePrompt.trim();
     const nextWidth = clampWholeNumber(workflowWidth, DEFAULT_WORKFLOW_WIDTH, 64, 2048);
@@ -1304,6 +1328,7 @@ function App() {
     const nextFrameRate = clampWholeNumber(workflowFrameRate, DEFAULT_WORKFLOW_FRAME_RATE, 1, 60);
     if (trimmedSeedanceKey) localStorage.setItem(SEEDANCE_API_KEY_STORAGE, trimmedSeedanceKey);
     else localStorage.removeItem(SEEDANCE_API_KEY_STORAGE);
+    localStorage.setItem(SEEDANCE_MODEL_STORAGE, nextSeedanceModel);
     if (trimmedKey) localStorage.setItem(AI_WORKFLOW_API_KEY_STORAGE, trimmedKey);
     else localStorage.removeItem(AI_WORKFLOW_API_KEY_STORAGE);
     if (trimmedWorkflowId) localStorage.setItem(AI_WORKFLOW_ID_STORAGE, trimmedWorkflowId);
@@ -1317,6 +1342,7 @@ function App() {
     localStorage.setItem(AI_WORKFLOW_FRAMES_STORAGE, String(nextFrames));
     localStorage.setItem(AI_WORKFLOW_FRAME_RATE_STORAGE, String(nextFrameRate));
     setSeedanceApiKey(trimmedSeedanceKey);
+    setSeedanceModel(nextSeedanceModel);
     setAiWorkflowApiKey(trimmedKey);
     setAiWorkflowId(trimmedWorkflowId);
     setAiWorkflowPrompt(trimmedPrompt);
@@ -1335,7 +1361,9 @@ function App() {
     setAiWorkflowId(DEFAULT_RUNNINGHUB_WORKFLOW_ID);
     setShowApiKey(false);
     localStorage.removeItem(SEEDANCE_API_KEY_STORAGE);
+    localStorage.removeItem(SEEDANCE_MODEL_STORAGE);
     setSeedanceApiKey("");
+    setSeedanceModel(DEFAULT_SEEDANCE_MODEL);
     setShowSeedanceApiKey(false);
     setToast("API keys cleared");
   };
@@ -1354,6 +1382,22 @@ function App() {
     navigate("create");
     void api.logEvent({ projectId: session!.project.id, eventType: "version_applied", eventData: { versionId: version.id, segment: nextSegment } }).catch(() => undefined);
     setToast(`Applied ${version.title} to ${formatTime(nextSegment.start)} – ${formatTime(nextSegment.end)}`);
+  };
+
+  const archiveVersion = async (version: MotionVersion) => {
+    await api.archiveVersion(version.id);
+    if (activeVersion === version.id) setActiveVersion("");
+    await refreshVersions();
+    await refreshArchivedVersions();
+    setToast("Version archived");
+  };
+
+  const deleteArchivedVersion = async (version: MotionVersion) => {
+    if (!window.confirm(`Delete ${version.title}?`)) return;
+    await api.deleteVersion(version.id);
+    if (activeVersion === version.id) setActiveVersion("");
+    await refreshArchivedVersions();
+    setToast("Archived version deleted");
   };
 
   const toggleFullscreen = (target: HTMLElement | null) => {
@@ -1445,7 +1489,7 @@ function App() {
             <div className="version-card-heading"><span>V{versions.length - index}</span><div><strong>{version.title}</strong><small>{version.sourceType === "initial" ? "Initial Motion" : version.sourceType === "text_edit" ? "Text Edit" : "Motion Edit"}</small></div>{isActive && <em>Active</em>}</div>
             <div className="version-segment"><span>SEGMENT</span><strong>{formatTime(versionSegment.start)} – {formatTime(versionSegment.end)}</strong><small>{versionSegment.duration.toFixed(2)}s</small></div>
             <p className="version-description">{version.instruction || version.brief || "Generated motion take"}</p>
-            <div className="version-card-actions"><button onClick={() => { setActiveVersion(version.id); setToast(`V${versions.length - index} selected for preview`); }}>Preview</button><button className="primary" onClick={() => applyVersionToSegment(version)}>Apply to Segment</button></div>
+            <div className="version-card-actions"><button onClick={() => { setActiveVersion(version.id); setToast(`V${versions.length - index} selected for preview`); }}>Preview</button><button className="primary" onClick={() => applyVersionToSegment(version)}>Apply to Segment</button><button onClick={() => void archiveVersion(version)}>Archive</button></div>
           </article>;
         })}</div> : <div className="empty-versions panel"><Icon name="versions" /><h2>No versions yet</h2><p>Generate an initial motion in Create to begin comparing versions.</p><button className="primary" onClick={() => navigate("create")}>Go to Create</button></div>}
       </section>}
@@ -1456,6 +1500,12 @@ function App() {
             <h2>AI WORKFLOW API</h2>
             <p>Set Doubao Seedance for Create/Text Edit and RunningHub Wan-Move for Motion Edit.</p>
           </div>
+          <label className="settings-field">
+            <span>Seedance Model</span>
+            <select aria-label="Doubao Seedance model" value={seedanceModel} onChange={(event) => setSeedanceModel(event.target.value)}>
+              {SEEDANCE_MODELS.map((model) => <option key={model.id} value={model.id}>{model.label}</option>)}
+            </select>
+          </label>
           <label className="settings-field">
             <span>Doubao Seedance API Key</span>
             <div className="api-key-row">
@@ -1472,7 +1522,8 @@ function App() {
           </label>
           <label className="settings-field">
             <span>RunningHub Workflow ID</span>
-            <input aria-label="RunningHub workflow ID" type="text" inputMode="numeric" value={aiWorkflowId} onChange={(event) => setAiWorkflowId(event.target.value)} placeholder={DEFAULT_RUNNINGHUB_WORKFLOW_ID} autoComplete="off" spellCheck={false} />
+            <input aria-label="RunningHub workflow ID" type="text" value={aiWorkflowId} onChange={(event) => setAiWorkflowId(event.target.value)} placeholder={`https://www.runninghub.cn/workflow/${DEFAULT_RUNNINGHUB_WORKFLOW_ID}`} autoComplete="off" spellCheck={false} />
+            <small>Use the ID from the workflow page URL, not the task ID from billing records.</small>
           </label>
           <label className="settings-field">
             <span>Prompt</span>
@@ -1502,9 +1553,29 @@ function App() {
           </div>
           <div className="settings-actions">
             <button className="primary" onClick={saveAiWorkflowSettings}>Save Settings</button>
-            <button onClick={clearAiWorkflowApiKey} disabled={!aiWorkflowApiKey && !seedanceApiKey && aiWorkflowId === DEFAULT_RUNNINGHUB_WORKFLOW_ID}>Clear</button>
+            <button onClick={clearAiWorkflowApiKey} disabled={!aiWorkflowApiKey && !seedanceApiKey && aiWorkflowId === DEFAULT_RUNNINGHUB_WORKFLOW_ID && seedanceModel === DEFAULT_SEEDANCE_MODEL}>Clear</button>
           </div>
         </section>
+        <aside className="panel archived-panel">
+          <div className="settings-heading">
+            <h2>ARCHIVED VERSIONS</h2>
+            <p>Archived versions are kept out of the main Versions page until you delete them here.</p>
+          </div>
+          <button className="archive-toggle" type="button" onClick={() => { setArchivedVersionsOpen((open) => !open); void refreshArchivedVersions(); }}>
+            {archivedVersionsOpen ? "Hide Archived Versions" : "Show Archived Versions"}
+            <span>{archivedVersions.length}</span>
+          </button>
+          {archivedVersionsOpen && <div className="archived-version-list">
+            {archivedVersions.length ? archivedVersions.map((version) => <article key={version.id} className="archived-version-item">
+              <VersionPreview version={version} />
+              <div>
+                <strong>{version.title}</strong>
+                <small>{version.sourceType === "initial" ? "Initial Motion" : version.sourceType === "text_edit" ? "Text Edit" : "Motion Edit"}</small>
+              </div>
+              <button type="button" onClick={() => void deleteArchivedVersion(version)}>Delete</button>
+            </article>) : <p className="archived-empty">No archived versions.</p>}
+          </div>}
+        </aside>
       </section>}
     </section>
     {cropDraft && <div className="crop-modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="crop-reference-title">

@@ -50,6 +50,17 @@ export const realApi: ApiService = {
     const response = await apiRequest<Awaited<ReturnType<ApiService["getProjectVersions"]>>>(`/api/projects/${encodeURIComponent(projectId)}/versions`);
     return { versions: response.versions.map(normalizeVersion) };
   },
+  async getArchivedVersions(projectId) {
+    const response = await apiRequest<Awaited<ReturnType<ApiService["getArchivedVersions"]>>>(`/api/projects/${encodeURIComponent(projectId)}/versions/archived`);
+    return { versions: response.versions.map(normalizeVersion) };
+  },
+  async archiveVersion(versionId) {
+    const response = await apiRequest<Awaited<ReturnType<ApiService["archiveVersion"]>>>(`/api/versions/${encodeURIComponent(versionId)}/archive`, { method: "POST" });
+    return { version: normalizeVersion(response.version) };
+  },
+  deleteVersion(versionId) {
+    return apiRequest(`/api/versions/${encodeURIComponent(versionId)}`, { method: "DELETE" });
+  },
   async getVersionFrames(versionId) {
     const response = await apiRequest<Awaited<ReturnType<ApiService["getVersionFrames"]>>>(`/api/versions/${encodeURIComponent(versionId)}/frames`);
     return { frames: response.frames.map((frame) => ({ ...frame, url: resolveApiUrl(frame.url) ?? frame.url })) };

@@ -1,6 +1,7 @@
 export const AI_WORKFLOW_API_KEY_STORAGE = "motionlab-ai-workflow-api-key";
 export const AI_WORKFLOW_ID_STORAGE = "motionlab-ai-workflow-id";
 export const SEEDANCE_API_KEY_STORAGE = "motionlab-seedance-api-key";
+export const SEEDANCE_MODEL_STORAGE = "motionlab-seedance-model";
 export const AI_WORKFLOW_PROMPT_STORAGE = "motionlab-ai-workflow-prompt";
 export const AI_WORKFLOW_NEGATIVE_PROMPT_STORAGE = "motionlab-ai-workflow-negative-prompt";
 export const AI_WORKFLOW_WIDTH_STORAGE = "motionlab-ai-workflow-width";
@@ -21,6 +22,11 @@ export function getAiWorkflowId() {
 export function getSeedanceApiKey() {
   if (typeof window === "undefined") return "";
   return localStorage.getItem(SEEDANCE_API_KEY_STORAGE)?.trim() ?? "";
+}
+
+export function getSeedanceModel() {
+  if (typeof window === "undefined") return "";
+  return localStorage.getItem(SEEDANCE_MODEL_STORAGE)?.trim() ?? "";
 }
 
 export function getAiWorkflowPrompt() {

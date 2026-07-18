@@ -365,15 +365,17 @@ h3 { font-size: 11px; font-weight: 800; }
 .version-segment { display: grid; grid-template-columns: 1fr auto; gap: 4px 8px; padding: 8px; border: 1px solid #e4ecea; border-radius: 6px; background: var(--field); }
 .version-segment span { grid-column: 1 / -1; color: var(--muted); font-size: 8px; font-weight: 800; }.version-segment strong { color: var(--teal-dark); font-size: 10px; }.version-segment small { color: var(--muted); font-size: 9px; }
 .version-description { display: -webkit-box; overflow: hidden; color: var(--muted); font-size: 9px; line-height: 1.5; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
-.version-card-actions { display: grid; grid-template-columns: 1fr 1.35fr; gap: 7px; }.version-card-actions button { min-height: 34px; font-size: 9px; font-weight: 800; }
+.version-card-actions { display: grid; grid-template-columns: 1fr 1.35fr 1fr; gap: 7px; }.version-card-actions button { min-height: 34px; font-size: 9px; font-weight: 800; }
 .empty-versions { display: grid; justify-items: center; gap: 9px; padding: 54px 20px; color: var(--muted); text-align: center; }.empty-versions .icon { width: 30px; height: 30px; color: var(--teal); }.empty-versions h2 { color: var(--text); font-size: 14px; }.empty-versions p { font-size: 11px; }
 
-.settings-workspace { display: grid; align-content: start; max-width: 720px; padding-top: 4px; }
+.settings-workspace { display: grid; grid-template-columns: minmax(420px, 720px) minmax(300px, 1fr); align-content: start; gap: 14px; padding-top: 4px; }
 .settings-panel { display: grid; gap: 15px; padding: 18px; }
 .settings-heading { display: grid; gap: 6px; }
 .settings-heading h2 { font-size: 12px; }
 .settings-heading p { color: var(--muted); font-size: 10px; line-height: 1.45; }
 .settings-field { display: grid; gap: 7px; color: var(--navy); font-size: 9px; font-weight: 850; }
+.settings-field small { color: var(--muted); font-size: 8px; line-height: 1.35; }
+.settings-field select { min-height: 38px; font-size: 11px; font-weight: 750; }
 .api-key-row { display: grid; grid-template-columns: minmax(0, 1fr) 72px; gap: 7px; }
 .api-key-row input { min-width: 0; min-height: 38px; font-size: 11px; }
 .api-key-row button { min-height: 38px; font-size: 9px; font-weight: 800; }
@@ -382,6 +384,16 @@ h3 { font-size: 11px; font-weight: 800; }
 .settings-number-grid input { min-height: 36px; font-size: 11px; font-weight: 750; }
 .settings-actions { display: flex; gap: 8px; }
 .settings-actions button { min-width: 108px; min-height: 38px; font-size: 9px; font-weight: 850; }
+.archived-panel { display: grid; align-content: start; gap: 13px; padding: 18px; }
+.archive-toggle { display: flex; align-items: center; justify-content: space-between; min-height: 42px; padding-inline: 12px; font-size: 10px; font-weight: 850; }
+.archive-toggle span { display: grid; place-items: center; min-width: 24px; height: 24px; border-radius: 999px; background: var(--teal-soft); color: var(--teal-dark); font-size: 9px; }
+.archived-version-list { display: grid; gap: 10px; max-height: calc(100vh - 260px); overflow: auto; padding-right: 2px; }
+.archived-version-item { display: grid; grid-template-columns: 112px minmax(0, 1fr); gap: 9px; padding: 9px; border: 1px solid var(--line); border-radius: 8px; background: rgba(255,255,255,.88); }
+.archived-version-item .version-preview { grid-row: span 2; align-self: start; }
+.archived-version-item strong { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 10px; }
+.archived-version-item small { display: block; margin-top: 4px; color: var(--muted); font-size: 8px; }
+.archived-version-item button { align-self: end; min-height: 30px; font-size: 9px; font-weight: 850; }
+.archived-empty { padding: 18px; border: 1px dashed var(--line); border-radius: 8px; color: var(--muted); font-size: 10px; text-align: center; }
 
 .crop-modal-backdrop { position: fixed; z-index: 80; inset: 0; display: grid; place-items: center; padding: 24px; background: rgba(8, 18, 22, .56); }
 .crop-modal { display: grid; gap: 13px; width: min(900px, 94vw); padding: 18px; border: 1px solid var(--line); border-radius: 10px; background: #fff; box-shadow: 0 22px 70px rgba(10, 28, 34, .35); }
