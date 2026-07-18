@@ -62,12 +62,13 @@ const referencePresets: Array<{ id: ReferenceId; label: string }> = [
 ];
 
 const DEFAULT_NEGATIVE_PROMPT = "overexposed, static, blurry details, subtitles, low quality, jpeg artifacts, deformed hands, fused fingers, bad face, distorted body, still image, no motion";
-const DEFAULT_WORKFLOW_WIDTH = 848;
-const DEFAULT_WORKFLOW_HEIGHT = 480;
+const DEFAULT_WORKFLOW_WIDTH = 896;
+const DEFAULT_WORKFLOW_HEIGHT = 504;
 const DEFAULT_WORKFLOW_FRAMES = 81;
 const DEFAULT_WORKFLOW_FRAME_RATE = 16;
 const DEFAULT_RUNNINGHUB_WORKFLOW_ID = "2072960520847712257";
 const DEFAULT_SEEDANCE_MODEL = "doubao-seedance-2-0-260128";
+const SEEDANCE_MIN_REFERENCE_PIXELS = 409600;
 const SEEDANCE_MODELS = [
   { id: "doubao-seedance-2-0-260128", label: "Doubao Seedance 2.0" },
   { id: "doubao-seedance-2-0-mini-260615", label: "Doubao Seedance 2.0 Mini" },
@@ -92,11 +93,19 @@ function clampWholeNumber(value: number, fallback: number, min: number, max: num
 }
 
 function heightForPresetWidth(width: number) {
-  return clampWholeNumber(width * DEFAULT_WORKFLOW_HEIGHT / DEFAULT_WORKFLOW_WIDTH, DEFAULT_WORKFLOW_HEIGHT, 64, 2048);
+  return clampWholeNumber(width * DEFAULT_WORKFLOW_HEIGHT / DEFAULT_WORKFLOW_WIDTH, DEFAULT_WORKFLOW_HEIGHT, DEFAULT_WORKFLOW_HEIGHT, 2048);
 }
 
 function widthForPresetHeight(height: number) {
-  return clampWholeNumber(height * DEFAULT_WORKFLOW_WIDTH / DEFAULT_WORKFLOW_HEIGHT, DEFAULT_WORKFLOW_WIDTH, 64, 2048);
+  return clampWholeNumber(height * DEFAULT_WORKFLOW_WIDTH / DEFAULT_WORKFLOW_HEIGHT, DEFAULT_WORKFLOW_WIDTH, DEFAULT_WORKFLOW_WIDTH, 2048);
+}
+
+function videoPixelCount(version?: MotionVersion | null) {
+  return version?.pixelCount || ((version?.videoWidth || 0) * (version?.videoHeight || 0));
+}
+
+function isSeedanceReferenceVideoCompatible(version?: MotionVersion | null) {
+  return Boolean(version && isDisplayableOutput(version.outputUrl) && version.outputType === "video" && videoPixelCount(version) >= SEEDANCE_MIN_REFERENCE_PIXELS);
 }
 
 function centeredCropForRatio(naturalWidth: number, naturalHeight: number, ratio: number) {
@@ -969,6 +978,115 @@ function MotionFramePicker({
   </div>;
 }
 
+function TextVersionPicker({
+  versions,
+  selectedVersionId,
+  onCancel,
+  onConfirm,
+}: {
+  versions: MotionVersion[];
+  selectedVersionId?: string;
+  onCancel: () => void;
+  onConfirm: (versionId: string) => void;
+}) {
+  const availableVersions = versions.filter((version) => isDisplayableOutput(version.outputUrl) && version.outputType === "video");
+  const [videoDimensions, setVideoDimensions] = useState<Record<string, { width: number; height: number }>>({});
+  const dimensionFor = (version: MotionVersion) => {
+    if (version.videoWidth && version.videoHeight) return { width: version.videoWidth, height: version.videoHeight };
+    return videoDimensions[version.id] ?? null;
+  };
+  const isCompatibleVersion = (version: MotionVersion) => {
+    const dimensions = dimensionFor(version);
+    return Boolean(dimensions && dimensions.width * dimensions.height >= SEEDANCE_MIN_REFERENCE_PIXELS);
+  };
+  const compatibleVersions = availableVersions.filter(isCompatibleVersion);
+  const [localSelectedId, setLocalSelectedId] = useState(
+    selectedVersionId && compatibleVersions.some((version) => version.id === selectedVersionId)
+      ? selectedVersionId
+      : compatibleVersions[0]?.id || "",
+  );
+  const selectedVersion = compatibleVersions.find((version) => version.id === localSelectedId) ?? compatibleVersions[0];
+
+  useEffect(() => {
+    let cancelled = false;
+    const videos: HTMLVideoElement[] = [];
+    availableVersions.forEach((version) => {
+      if ((version.videoWidth && version.videoHeight) || videoDimensions[version.id]) return;
+      const video = document.createElement("video");
+      videos.push(video);
+      video.preload = "metadata";
+      video.muted = true;
+      video.playsInline = true;
+      video.onloadedmetadata = () => {
+        if (cancelled) return;
+        setVideoDimensions((current) => ({
+          ...current,
+          [version.id]: { width: video.videoWidth || 0, height: video.videoHeight || 0 },
+        }));
+      };
+      video.onerror = () => {
+        if (cancelled) return;
+        setVideoDimensions((current) => ({ ...current, [version.id]: { width: 0, height: 0 } }));
+      };
+      video.src = version.outputUrl;
+    });
+    return () => {
+      cancelled = true;
+      videos.forEach((video) => {
+        video.removeAttribute("src");
+        video.load();
+      });
+    };
+  }, [availableVersions, videoDimensions]);
+
+  useEffect(() => {
+    if (localSelectedId && compatibleVersions.some((version) => version.id === localSelectedId)) return;
+    setLocalSelectedId(compatibleVersions[0]?.id || "");
+  }, [compatibleVersions, localSelectedId]);
+
+  return <div className="frame-picker-backdrop" role="dialog" aria-modal="true" aria-labelledby="text-version-picker-title">
+    <div className="frame-picker-modal text-version-modal">
+      <div className="frame-picker-heading">
+        <h2 id="text-version-picker-title">Choose Text Edit Reference Video</h2>
+        <p>Select the generated version that should guide the text-based AI edit.</p>
+      </div>
+      {availableVersions.length ? <>
+        <div className="frame-picker-layout">
+          <div className="frame-version-list">
+            {availableVersions.map((version, index) => {
+              const compatible = isCompatibleVersion(version);
+              const dimensions = dimensionFor(version);
+              const dimensionLabel = dimensions ? `${dimensions.width}x${dimensions.height}` : "Checking size";
+              return <button type="button" key={version.id} disabled={!compatible} className={version.id === selectedVersion?.id ? "active" : ""} onClick={() => compatible && setLocalSelectedId(version.id)}>
+              <span>V{availableVersions.length - index}</span>
+              <strong>{version.title}</strong>
+              <small>{version.sourceType === "initial" ? "Initial Motion" : version.sourceType === "text_edit" ? "Text Edit" : "Motion Edit"} · {dimensionLabel}{dimensions && !compatible ? " · Too small" : ""}</small>
+            </button>;
+            })}
+          </div>
+          <div className="frame-picker-main">
+            <div className="frame-selected-preview">
+              {selectedVersion ? <video src={selectedVersion.outputUrl} muted autoPlay loop playsInline preload="metadata" /> : <div className="selected-frame-empty large" />}
+              <div className="selected-frame-badge"><strong>Reference Video</strong><span>{selectedVersion ? selectedVersion.title : "None"}</span></div>
+            </div>
+            {selectedVersion && <div className="selected-frame-summary">
+              <VersionPreview version={selectedVersion} />
+              <div><strong>{selectedVersion.title}</strong><span>Use as reference</span><small>This video will be sent to Seedance with your text instruction.</small></div>
+            </div>}
+          </div>
+        </div>
+        <div className="frame-picker-actions">
+          <button type="button" onClick={onCancel}>Cancel</button>
+          <button type="button" className="primary" disabled={!selectedVersion} onClick={() => selectedVersion && onConfirm(selectedVersion.id)}>Use This Video</button>
+        </div>
+      </> : <div className="frame-picker-empty">
+        <p>No generated video version is available yet.</p>
+        <button type="button" className="primary" onClick={onCancel}>Close</button>
+      </div>}
+    </div>
+  </div>;
+}
+
 function App() {
   const { session, start: startParticipantSession, error: sessionError } = useParticipantSession();
   const createPreviewRef = useRef<HTMLElement | null>(null);
@@ -1024,6 +1142,9 @@ function App() {
     catch { return {}; }
   });
   const [textResultReady, setTextResultReady] = useState(false);
+  const [textVersionPickerOpen, setTextVersionPickerOpen] = useState(false);
+  const [textVersionPickerDismissed, setTextVersionPickerDismissed] = useState(false);
+  const [textReferenceVersionId, setTextReferenceVersionId] = useState("");
   const [targetId, setTargetId] = useState("paper");
   const [trackingMode, setTrackingMode] = useState<HandTrackingMode>("left");
   const [motionProperty, setMotionProperty] = useState("position");
@@ -1040,6 +1161,9 @@ function App() {
   const selectedTarget = detectedSubjects.find((subject) => subject.id === targetId) ?? detectedSubjects[1];
   const currentVersion = versions.find((version) => version.id === activeVersion);
   const currentHasGeneratedOutput = isDisplayableOutput(currentVersion?.outputUrl);
+  const textReferenceVersion = versions.find((version) => version.id === textReferenceVersionId && isSeedanceReferenceVideoCompatible(version));
+  const textPreviewVersion = textResultReady ? currentVersion : textReferenceVersion;
+  const textPreviewHasOutput = isDisplayableOutput(textPreviewVersion?.outputUrl);
   const refreshArchivedVersions = useCallback(async () => {
     if (!session?.project.id) return;
     setArchivedVersions((await api.getArchivedVersions(session.project.id)).versions);
@@ -1047,8 +1171,12 @@ function App() {
   const navigate = useCallback((nextPage: Page) => {
     const nextPath = pathForPage(nextPage);
     if (window.location.pathname !== nextPath) window.history.pushState({}, "", nextPath);
+    if (nextPage === "text") {
+      setTextResultReady(false);
+      setTextVersionPickerDismissed(false);
+    }
     setPage(nextPage);
-  }, []);
+  }, [setPage, setTextResultReady, setTextVersionPickerDismissed]);
 
   useEffect(() => {
     if (window.location.pathname === "/") window.history.replaceState({}, "", "/create");
@@ -1065,10 +1193,20 @@ function App() {
     if (page === "motion" && currentHasGeneratedOutput && segment && !motionReferencePreviewUrl) setMotionFramePickerOpen(true);
   }, [currentHasGeneratedOutput, motionReferencePreviewUrl, page, segment]);
   useEffect(() => {
+    if (page === "text" && versions.some((version) => isDisplayableOutput(version.outputUrl) && version.outputType === "video") && !textVersionPickerDismissed) setTextVersionPickerOpen(true);
+  }, [page, textVersionPickerDismissed, versions]);
+  useEffect(() => {
     setMediaDuration(TOTAL_DURATION);
   }, [activeVersion]);
   useEffect(() => { if (!toast) return undefined; const id = window.setTimeout(() => setToast(""), 2400); return () => window.clearTimeout(id); }, [toast]);
   useEffect(() => { if (page === "settings") void refreshArchivedVersions(); }, [page, refreshArchivedVersions]);
+  useEffect(() => {
+    if (workflowWidth * workflowHeight >= 409600) return;
+    setWorkflowWidth(DEFAULT_WORKFLOW_WIDTH);
+    setWorkflowHeight(DEFAULT_WORKFLOW_HEIGHT);
+    localStorage.setItem(AI_WORKFLOW_WIDTH_STORAGE, String(DEFAULT_WORKFLOW_WIDTH));
+    localStorage.setItem(AI_WORKFLOW_HEIGHT_STORAGE, String(DEFAULT_WORKFLOW_HEIGHT));
+  }, [workflowHeight, workflowWidth]);
 
   const onJobSettled = useCallback((result: GetJobResponse) => {
     if (result.job.status === "SUCCEEDED") {
@@ -1110,13 +1248,14 @@ function App() {
     if (!brief) { setToast(mode === "motion_edit" ? "Add a prompt in Setting first." : "请先填写动画意图。"); return; }
     if (mode === "initial" && !pendingFile && !referenceAssetId) { setToast("Upload a reference image first."); return; }
     if ((mode === "initial" || mode === "text_edit") && !seedanceApiKey.trim()) { setToast("Add Doubao Seedance API key in Setting first."); return; }
-    if (mode === "text_edit" && !currentHasGeneratedOutput) { setToast("Generate a video in Create first."); return; }
+    if (mode === "text_edit" && !textReferenceVersion) { setToast("Choose a compatible reference video first."); setTextVersionPickerOpen(true); return; }
     if (mode === "motion_edit" && !motionReferenceFile && !motionReferenceAssetId) { setToast("Choose a version frame first."); setMotionFramePickerOpen(true); return; }
     if (mode === "motion_edit" && !gestureDraft.leftHand && !gestureDraft.rightHand) { setToast("Pinch and draw a trajectory first."); return; }
     if (mode === "motion_edit" && !aiWorkflowApiKey.trim()) { setToast("Add RunningHub API key in Setting first."); return; }
     const runningHubWorkflowId = normalizeRunningHubWorkflowId(aiWorkflowId) || DEFAULT_RUNNINGHUB_WORKFLOW_ID;
     setJobError(null); setLastMode(mode); setSubmitting(true);
     const createGenerationJob = async (forceReferenceUpload = false) => {
+      const textBaseVersionId = textReferenceVersion?.id;
       const uploadFile = mode === "motion_edit" ? motionReferenceFile : pendingFile;
       let assetId = forceReferenceUpload ? undefined : mode === "motion_edit" ? motionReferenceAssetId ?? undefined : referenceAssetId ?? undefined;
       if (uploadFile && !assetId) {
@@ -1131,7 +1270,7 @@ function App() {
         instruction: mode === "initial" || mode === "motion_edit" ? "" : instruction,
         negativePrompt: mode === "motion_edit" ? aiWorkflowNegativePrompt.trim() : undefined,
         referenceAssetId: assetId,
-        baseVersionId: mode === "initial" ? null : mode === "motion_edit" ? motionReferenceSourceVersionId || activeVersion || null : activeVersion,
+        baseVersionId: mode === "initial" ? null : mode === "motion_edit" ? motionReferenceSourceVersionId || activeVersion || null : textBaseVersionId ?? null,
         gesture: mode === "motion_edit" ? gestureDraft : undefined,
         target: mode === "motion_edit" ? `${trackingMode}:index_tip:${selectedTarget.id}:${motionProperty}` : mode === "text_edit" ? selectedTarget.id : undefined,
         settings: {
@@ -1176,7 +1315,7 @@ function App() {
   };
 
   const cropReferenceFileToPreset = (draft: NonNullable<ReferenceCropDraft>) => new Promise<File>((resolve, reject) => {
-    const nextWidth = clampWholeNumber(workflowWidth, DEFAULT_WORKFLOW_WIDTH, 64, 2048);
+    const nextWidth = clampWholeNumber(workflowWidth, DEFAULT_WORKFLOW_WIDTH, DEFAULT_WORKFLOW_WIDTH, 2048);
     const nextHeight = heightForPresetWidth(nextWidth);
     const image = new Image();
     image.onload = () => {
@@ -1322,7 +1461,7 @@ function App() {
     const trimmedWorkflowId = normalizeRunningHubWorkflowId(aiWorkflowId);
     const trimmedPrompt = aiWorkflowPrompt.trim();
     const trimmedNegativePrompt = aiWorkflowNegativePrompt.trim();
-    const nextWidth = clampWholeNumber(workflowWidth, DEFAULT_WORKFLOW_WIDTH, 64, 2048);
+    const nextWidth = clampWholeNumber(workflowWidth, DEFAULT_WORKFLOW_WIDTH, DEFAULT_WORKFLOW_WIDTH, 2048);
     const nextHeight = heightForPresetWidth(nextWidth);
     const nextFrames = clampWholeNumber(workflowFrames, DEFAULT_WORKFLOW_FRAMES, 2, 241);
     const nextFrameRate = clampWholeNumber(workflowFrameRate, DEFAULT_WORKFLOW_FRAME_RATE, 1, 60);
@@ -1387,6 +1526,7 @@ function App() {
   const archiveVersion = async (version: MotionVersion) => {
     await api.archiveVersion(version.id);
     if (activeVersion === version.id) setActiveVersion("");
+    if (textReferenceVersionId === version.id) setTextReferenceVersionId("");
     await refreshVersions();
     await refreshArchivedVersions();
     setToast("Version archived");
@@ -1396,6 +1536,7 @@ function App() {
     if (!window.confirm(`Delete ${version.title}?`)) return;
     await api.deleteVersion(version.id);
     if (activeVersion === version.id) setActiveVersion("");
+    if (textReferenceVersionId === version.id) setTextReferenceVersionId("");
     await refreshArchivedVersions();
     setToast("Archived version deleted");
   };
@@ -1417,7 +1558,7 @@ function App() {
       return { start: Number(start.toFixed(2)), end: Number(end.toFixed(2)), duration: Number((end - start).toFixed(2)) };
     });
     setTime((current) => Math.max(0, Math.min(current, duration)));
-  }, []);
+  }, [setMediaDuration, setSegment, setTime]);
 
   if (session === undefined) return <main className="session-gate"><div className="loading-session">Loading study…</div></main>;
   if (session === null) return <SessionGate onStart={startParticipantSession} error={sessionError} />;
@@ -1460,8 +1601,8 @@ function App() {
       </div>}
 
       {page === "text" && <div className="edit-workspace text-workspace page-workspace">
-        <section ref={textPreviewRef} className="panel focused-preview"><div className="panel-title-row"><h2>PREVIEW</h2><span className="version-pill">{hasGeneratedOutput ? textResultReady ? "Edited Version" : "Original" : "Empty"}</span></div><MotionStage referencePreviewUrl={hasGeneratedOutput ? referencePreviewUrl : undefined} mode="text" playing={playing} currentTime={time} segment={segment} onTimeChange={setTime} onDurationChange={handleMediaDurationChange} onPlayingChange={setPlaying} fitView={false} showPath={false} previewUrl={currentVersion?.outputUrl} previewType={currentVersion?.outputType} pending={!hasGeneratedOutput} />{hasGeneratedOutput && <PlaybackControls time={time} setTime={setTime} playing={playing} setPlaying={setPlaying} duration={mediaDuration} segment={segment} onFullscreen={() => toggleFullscreen(textPreviewRef.current)} />}</section>
-        <aside className="panel instruction-panel"><h2>TEXT INSTRUCTION</h2><div className="textarea-wrap"><textarea aria-label="Text instruction" maxLength={500} value={instruction} onChange={(event) => setInstruction(event.target.value)} /><small>{instruction.length}/500</small></div>{renderStatus()}<div className="instruction-actions">{!textResultReady ? <button className="primary wide" disabled={!instruction.trim() || actualBusy || !hasGeneratedOutput} onClick={() => void submitGeneration("text_edit")}>{actualBusy && lastMode === "text_edit" ? "Generating…" : "Generate Text Edit"}</button> : <><button className="wide" disabled={actualBusy} onClick={() => { setTextResultReady(false); void submitGeneration("text_edit"); }}>Try Another Version</button><button className="primary wide" onClick={() => { setToast("Text edit applied"); navigate("create"); }}>Apply to Segment</button></>}</div></aside>
+        <section ref={textPreviewRef} className="panel focused-preview"><div className="panel-title-row"><h2>PREVIEW</h2><div className="preview-toolbar"><button onClick={() => setTextVersionPickerOpen(true)}>Choose Version</button><span className="version-pill">{textPreviewHasOutput ? textResultReady ? "Edited Version" : "Reference Video" : "Empty"}</span></div></div><MotionStage referencePreviewUrl={undefined} mode="text" playing={playing} currentTime={time} segment={segment} onTimeChange={setTime} onDurationChange={handleMediaDurationChange} onPlayingChange={setPlaying} fitView={false} showPath={false} previewUrl={textPreviewVersion?.outputUrl} previewType={textPreviewVersion?.outputType} pending={!textPreviewHasOutput} />{textPreviewHasOutput && <PlaybackControls time={time} setTime={setTime} playing={playing} setPlaying={setPlaying} duration={mediaDuration} segment={segment} onFullscreen={() => toggleFullscreen(textPreviewRef.current)} />}</section>
+        <aside className="panel instruction-panel"><h2>TEXT INSTRUCTION</h2>{textReferenceVersion ? <div className="selected-reference-video"><VersionPreview version={textReferenceVersion} /><div><strong>{textReferenceVersion.title}</strong><small>Reference video for this text edit</small></div></div> : <button className="choose-reference-button" type="button" onClick={() => setTextVersionPickerOpen(true)}>Choose Reference Video</button>}<div className="textarea-wrap"><textarea aria-label="Text instruction" maxLength={500} value={instruction} onChange={(event) => setInstruction(event.target.value)} /><small>{instruction.length}/500</small></div>{renderStatus()}<div className="instruction-actions">{!textResultReady ? <button className="primary wide" disabled={!instruction.trim() || actualBusy || !textReferenceVersion} onClick={() => void submitGeneration("text_edit")}>{actualBusy && lastMode === "text_edit" ? "Generating…" : "Generate Text Edit"}</button> : <><button className="wide" disabled={actualBusy} onClick={() => { setTextResultReady(false); void submitGeneration("text_edit"); }}>Try Another Version</button><button className="primary wide" onClick={() => { setToast("Text edit applied"); navigate("create"); }}>Apply to Segment</button></>}</div></aside>
       </div>}
 
       {page === "motion" && <div className="edit-workspace motion-workspace page-workspace">
@@ -1536,11 +1677,11 @@ function App() {
           <div className="settings-number-grid">
             <label className="settings-field">
               <span>Height</span>
-              <input aria-label="RunningHub video height" type="number" min="64" max="2048" step="16" value={workflowHeight} onChange={(event) => { const nextHeight = Number(event.target.value); setWorkflowHeight(nextHeight); setWorkflowWidth(widthForPresetHeight(nextHeight)); }} />
+              <input aria-label="RunningHub video height" type="number" min={DEFAULT_WORKFLOW_HEIGHT} max="2048" step="16" value={workflowHeight} onChange={(event) => { const nextHeight = Number(event.target.value); setWorkflowHeight(nextHeight); setWorkflowWidth(widthForPresetHeight(nextHeight)); }} />
             </label>
             <label className="settings-field">
               <span>Width</span>
-              <input aria-label="RunningHub video width" type="number" min="64" max="2048" step="16" value={workflowWidth} onChange={(event) => { const nextWidth = Number(event.target.value); setWorkflowWidth(nextWidth); setWorkflowHeight(heightForPresetWidth(nextWidth)); }} />
+              <input aria-label="RunningHub video width" type="number" min={DEFAULT_WORKFLOW_WIDTH} max="2048" step="16" value={workflowWidth} onChange={(event) => { const nextWidth = Number(event.target.value); setWorkflowWidth(nextWidth); setWorkflowHeight(heightForPresetWidth(nextWidth)); }} />
             </label>
             <label className="settings-field">
               <span>Frames</span>
@@ -1627,6 +1768,23 @@ function App() {
         setActiveVersion(versionId);
         setMotionFramePickerOpen(false);
         setToast("Motion input frame selected");
+      }}
+    />}
+    {textVersionPickerOpen && <TextVersionPicker
+      versions={versions}
+      selectedVersionId={textReferenceVersionId}
+      onCancel={() => {
+        setTextVersionPickerOpen(false);
+        setTextVersionPickerDismissed(true);
+      }}
+      onConfirm={(versionId) => {
+        setTextReferenceVersionId(versionId);
+        setActiveVersion(versionId);
+        setTextResultReady(false);
+        setPlaying(false);
+        setTime(segment?.start ?? 0);
+        setTextVersionPickerOpen(false);
+        setTextVersionPickerDismissed(true);
       }}
     />}
     {toast && <div className="toast" role="status">{toast}</div>}

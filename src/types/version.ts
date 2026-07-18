@@ -17,6 +17,9 @@ export interface MotionVersion {
   mimeType?: string;
   fileName?: string;
   remoteOutputUrl?: string | null;
+  videoWidth?: number;
+  videoHeight?: number;
+  pixelCount?: number;
   provider?: "seedance" | "runninghub" | string;
   model?: string | null;
   archivedAt?: string | null;

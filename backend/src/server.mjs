@@ -177,6 +177,44 @@ function mediaUrl(kind, fileName) {
   return `/media/${kind}/${encodeURIComponent(fileName)}`;
 }
 
+async function probeVideoDimensions(filePath) {
+  return new Promise((resolveProbe) => {
+    const ffprobe = spawn("ffprobe", [
+      "-v", "error",
+      "-select_streams", "v:0",
+      "-show_entries", "stream=width,height",
+      "-of", "json",
+      filePath,
+    ]);
+    let stdout = "";
+    ffprobe.stdout.on("data", (chunk) => { stdout += chunk.toString(); });
+    ffprobe.on("error", () => resolveProbe(null));
+    ffprobe.on("close", (code) => {
+      if (code !== 0) return resolveProbe(null);
+      try {
+        const stream = JSON.parse(stdout)?.streams?.[0];
+        const width = Number(stream?.width);
+        const height = Number(stream?.height);
+        if (!Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) return resolveProbe(null);
+        return resolveProbe({ videoWidth: width, videoHeight: height, pixelCount: width * height });
+      } catch {
+        return resolveProbe(null);
+      }
+    });
+  });
+}
+
+async function enrichVersionMediaInfo(version) {
+  if (!version || version.outputType !== "video") return version;
+  if (version.videoWidth && version.videoHeight && version.pixelCount) return version;
+  const outputName = safeName(version.fileName || basename(version.outputUrl || ""), "");
+  if (!outputName) return version;
+  const dimensions = await probeVideoDimensions(resolve(outputDir, outputName));
+  if (!dimensions) return version;
+  Object.assign(version, dimensions);
+  return version;
+}
+
 async function sendFile(res, filePath, mimeType = "application/octet-stream") {
   try {
     await stat(filePath);
@@ -323,9 +361,12 @@ function workflowSettings(input) {
   };
   const rawWorkflowId = String(settings.workflowId || config.runningHubWorkflowId).trim();
   const workflowId = rawWorkflowId.match(/\/workflow\/(\d+)/)?.[1] || rawWorkflowId;
+  const width = whole(settings.width, 896, 896, 2048);
+  const height = whole(settings.height, 504, 504, 2048);
+  const seedanceSafeSize = width * height >= 409600 ? { width, height } : { width: 896, height: 504 };
   return {
-    width: whole(settings.width, 848, 64, 2048),
-    height: whole(settings.height, 480, 64, 2048),
+    width: seedanceSafeSize.width,
+    height: seedanceSafeSize.height,
     frames: whole(settings.frames, 81, 2, 241),
     frameRate: whole(settings.frameRate, 16, 1, 60),
     workflowId,
@@ -367,6 +408,12 @@ function runningHubError(result, fallback) {
   const raw = result?.errorMessage || result?.failedReason?.message || result?.msg || result?.message || fallback;
   if (String(raw).includes("WORKFLOW_NOT_SAVED_OR_NOT_RUNNING")) {
     return "RunningHub workflow 还没有保存或处于可运行状态。请在 RunningHub 打开这个 workflow，保存并手动运行成功一次后，再回到这里点击 Generate。";
+  }
+  if (String(raw).includes("TASK_CREATE_FAILED_BY_NOT_ENOUGH_POWER_VALUE")) {
+    return "RunningHub 账号算力值或余额不足，任务没有被创建。请确认 Setting 里的 RunningHub API Key 对应的账号还有可用 RH 币/算力，或先降低工作流分辨率、帧数后再生成。";
+  }
+  if (String(raw).includes("TASK_QUEUE_MAXED")) {
+    return "RunningHub 当前任务队列已满，新的 Motion Edit 任务暂时不能创建。请稍等几分钟再试，或到 RunningHub 任务列表取消正在排队/运行的任务。";
   }
   if (/node|field|字段|节点/i.test(String(raw))) {
     return `${raw}。如果这是 prompt 字段报错，请把 RunningHub 里正向/负向 prompt 的节点 ID 和字段名发给我，我会帮你对齐到网页 Setting。`;
@@ -415,7 +462,11 @@ async function downloadRunningHubOutput(url, job) {
   const outputName = `${job.id}${extensionFromMime(contentType, ".mp4")}`;
   const target = resolve(outputDir, outputName);
   await writeFile(target, Buffer.from(await response.arrayBuffer()));
-  return mediaUrl("outputs", outputName);
+  return {
+    outputUrl: mediaUrl("outputs", outputName),
+    remoteOutputUrl: url,
+    mimeType: contentType,
+  };
 }
 
 async function assetAsDataUrl(asset) {
@@ -446,6 +497,15 @@ function collectUrlsDeep(value, urls = []) {
 
 function seedanceError(result, fallback) {
   const raw = result?.error?.message || result?.errorMessage || result?.message || result?.msg || fallback;
+  if (/video pixel count|409600/i.test(String(raw))) {
+    return "Text Edit 选择的参考视频分辨率太低，Seedance mini 要求参考视频至少 409600 像素。请在 Choose Version 里选择 896x504、1280x720 或更高分辨率的新版本。";
+  }
+  if (/video_url.*resource download failed|resource download failed/i.test(String(raw))) {
+    return "Seedance 无法下载 Text Edit 选择的参考视频。通常是视频地址过期、不是公网地址，或云端无法访问。请重新选择一个有远程地址的版本，或重新生成 Motion Edit 后再选择它。";
+  }
+  if (/reference_video.*网页 URL|video_url.*web/i.test(String(raw))) {
+    return "Seedance 的参考视频必须是公网 URL。当前选择的视频只有本地文件，不能直接用于 Text Edit；请重新生成这个 Motion Edit 版本后再选择它，系统会保存 RunningHub 返回的公网视频地址。";
+  }
   return String(raw);
 }
 
@@ -541,9 +601,13 @@ async function runSeedance(input, apiKey, job) {
   } else if (input.mode === "text_edit") {
     const baseVersion = versions.get(input.baseVersionId);
     if (!baseVersion?.outputUrl) throw new Error("Text Edit 需要先有 Create 生成的视频。");
+    const referenceVideoUrl = baseVersion.remoteOutputUrl || absoluteMediaUrl(baseVersion.outputUrl);
+    if (!/^https?:\/\//i.test(referenceVideoUrl) || /^https?:\/\/(localhost|127\.0\.0\.1|\[::1\])/i.test(referenceVideoUrl)) {
+      throw new Error("Text Edit 选择的视频只有本地地址，Seedance 无法下载。请重新生成这个 Motion Edit 版本，或选择一个 Create/Text Edit 生成的版本作为参考视频。");
+    }
     content.push({
       type: "video_url",
-      video_url: { url: baseVersion.remoteOutputUrl || absoluteMediaUrl(baseVersion.outputUrl) },
+      video_url: { url: referenceVideoUrl },
       role: "reference_video",
     });
     if (input.referenceAssetId) {
@@ -681,19 +745,20 @@ async function runJob(job, input, keys) {
     setJobStatus(job, "RUNNING", { queuePosition: null });
 
     const result = input.mode === "motion_edit"
-      ? { outputUrl: await runRunningHub(input, keys.runningHub, job), remoteOutputUrl: null, mimeType: "video/mp4" }
+      ? await runRunningHub(input, keys.runningHub, job)
       : await runSeedance(input, keys.seedance, job);
 
     setJobStatus(job, "PROCESSING_OUTPUT");
     await new Promise((resolveTimer) => setTimeout(resolveTimer, 300));
-    const version = versionForJob(input, job, result.outputUrl, "video", result.mimeType || "video/mp4", {
+    const version = await enrichVersionMediaInfo(versionForJob(input, job, result.outputUrl, "video", result.mimeType || "video/mp4", {
       remoteOutputUrl: result.remoteOutputUrl,
       provider: input.mode === "motion_edit" ? "runninghub" : "seedance",
       model: input.mode === "motion_edit" ? null : normalizeSeedanceModel(input?.settings?.seedanceModel),
-    });
+    }));
     versions.set(version.id, version);
     setJobStatus(job, "SUCCEEDED", { completedAt: nowIso() });
     job.versionId = version.id;
+    await saveState();
   } catch (jobError) {
     setJobStatus(job, "FAILED", {
       completedAt: nowIso(),
@@ -776,7 +841,8 @@ async function handleApi(req, res, pathname) {
   if (req.method === "GET" && jobMatch) {
     const job = jobs.get(decodeURIComponent(jobMatch[1]));
     if (!job) return error(res, 404, "JOB_NOT_FOUND", "任务不存在。");
-    return json(res, 200, { job, version: job.versionId ? versions.get(job.versionId) || null : null });
+    const version = job.versionId ? await enrichVersionMediaInfo(versions.get(job.versionId) || null) : null;
+    return json(res, 200, { job, version });
   }
 
   const cancelMatch = pathname.match(/^\/api\/jobs\/([^/]+)\/cancel$/);
@@ -791,7 +857,8 @@ async function handleApi(req, res, pathname) {
   if (req.method === "GET" && versionsMatch) {
     const projectId = decodeURIComponent(versionsMatch[1]);
     ensureProjectSession(projectId);
-    const list = [...versions.values()].filter((version) => version.projectId === projectId && !version.archivedAt).sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+    const list = await Promise.all([...versions.values()].filter((version) => version.projectId === projectId && !version.archivedAt).sort((a, b) => b.createdAt.localeCompare(a.createdAt)).map(enrichVersionMediaInfo));
+    await saveState();
     return json(res, 200, { versions: list });
   }
 
@@ -799,7 +866,8 @@ async function handleApi(req, res, pathname) {
   if (req.method === "GET" && archivedVersionsMatch) {
     const projectId = decodeURIComponent(archivedVersionsMatch[1]);
     ensureProjectSession(projectId);
-    const list = [...versions.values()].filter((version) => version.projectId === projectId && version.archivedAt).sort((a, b) => String(b.archivedAt).localeCompare(String(a.archivedAt)));
+    const list = await Promise.all([...versions.values()].filter((version) => version.projectId === projectId && version.archivedAt).sort((a, b) => String(b.archivedAt).localeCompare(String(a.archivedAt))).map(enrichVersionMediaInfo));
+    await saveState();
     return json(res, 200, { versions: list });
   }
 

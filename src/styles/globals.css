@@ -265,6 +265,11 @@ h3 { font-size: 11px; font-weight: 800; }
 .focused-preview .motion-stage { --stage-max-height: calc(100vh - 190px); min-height: 0; }
 .version-pill { padding: 4px 7px; border-radius: 4px; background: var(--field); color: var(--muted); font-size: 8px; }
 .instruction-panel { display: flex; flex-direction: column; gap: 12px; padding: 16px; }
+.selected-reference-video { display: grid; grid-template-columns: 92px minmax(0, 1fr); align-items: center; gap: 10px; padding: 8px; border: 1px solid var(--line); border-radius: 7px; background: var(--field); }
+.selected-reference-video .version-preview { width: 92px; }
+.selected-reference-video strong { display: block; overflow: hidden; color: var(--teal-dark); font-size: 10px; text-overflow: ellipsis; white-space: nowrap; }
+.selected-reference-video small { display: block; margin-top: 3px; color: var(--muted); font-size: 8px; }
+.choose-reference-button { min-height: 38px; color: var(--teal-dark); font-size: 10px; font-weight: 850; }
 .textarea-wrap { position: relative; flex: 1; min-height: 300px; }
 .textarea-wrap textarea { height: 100%; min-height: 300px; padding: 13px; font-size: 12px; }
 .textarea-wrap small { position: absolute; right: 10px; bottom: 10px; color: var(--muted); font-size: 9px; }
@@ -436,9 +441,11 @@ h3 { font-size: 11px; font-weight: 800; }
 .frame-version-list button small { grid-column: 2; color: var(--muted); font-size: 8px; font-weight: 800; }
 .frame-version-list button.active { border-color: var(--teal); background: var(--teal-soft); }
 .frame-version-list button.active span { background: var(--teal); color: #fff; }
+.frame-version-list button:disabled { background: #f7f9f8; border-style: dashed; opacity: 0.62; }
+.frame-version-list button:disabled span { background: #e7eeee; color: #7a8c91; }
 .frame-picker-main { display: grid; gap: 10px; }
 .frame-selected-preview { position: relative; overflow: hidden; border: 1px solid var(--line-strong); border-radius: 8px; background: #050809; }
-.frame-selected-preview > img, .selected-frame-empty.large { display: block; width: 100%; aspect-ratio: 848 / 480; background: #050809; object-fit: cover; }
+.frame-selected-preview > img, .frame-selected-preview > video, .selected-frame-empty.large { display: block; width: 100%; aspect-ratio: 848 / 480; background: #050809; object-fit: cover; }
 .selected-frame-badge { position: absolute; left: 10px; bottom: 10px; display: flex; align-items: center; gap: 8px; padding: 7px 9px; border-radius: 6px; background: rgba(5, 8, 9, .76); color: #fff; box-shadow: 0 5px 14px rgba(0,0,0,.22); }
 .selected-frame-badge strong { font-size: 9px; letter-spacing: .02em; }
 .selected-frame-badge span { color: #9ff0e6; font-size: 10px; font-weight: 900; }
