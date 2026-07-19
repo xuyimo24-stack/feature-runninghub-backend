@@ -869,6 +869,31 @@ function VersionPreview({ version }: { version: MotionVersion }) {
   </div>;
 }
 
+function VersionPreviewDialog({
+  version,
+  onClose,
+}: {
+  version: MotionVersion;
+  onClose: () => void;
+}) {
+  const imageOutput = version.outputType.match(/image|gif|png|jpe?g|webp/i);
+  const showOutput = isDisplayableOutput(version.outputUrl);
+  return <div className="version-preview-backdrop" role="dialog" aria-modal="true" aria-labelledby="version-preview-title">
+    <div className="version-preview-dialog">
+      <div className="version-preview-dialog-heading">
+        <div><h2 id="version-preview-title">{version.title}</h2><p>{version.sourceType === "initial" ? "Initial Motion" : version.sourceType === "text_edit" ? "Text Edit" : "Motion Edit"}</p></div>
+        <button className="version-preview-dialog-close" type="button" aria-label="Close preview" onClick={onClose}>Close</button>
+      </div>
+      <div className="version-preview-player">
+        {showOutput ? imageOutput
+          ? <img src={version.outputUrl} alt={`${version.title} full preview`} />
+          : <video src={version.outputUrl} controls autoPlay muted playsInline preload="metadata" />
+          : <div className="version-empty-preview" />}
+      </div>
+    </div>
+  </div>;
+}
+
 function MotionFramePicker({
   versions,
   onCancel,
@@ -1153,6 +1178,7 @@ function App() {
   const [selectedPath, setSelectedPath] = useState<SelectedPath>(null);
   const [archivedVersions, setArchivedVersions] = useState<MotionVersion[]>([]);
   const [archivedVersionsOpen, setArchivedVersionsOpen] = useState(false);
+  const [previewDialogVersionId, setPreviewDialogVersionId] = useState("");
   const smoothing = 40;
   const sensitivity = 55;
   const { versions, refresh: refreshVersions } = useProjectVersions(session?.project.id);
@@ -1160,6 +1186,7 @@ function App() {
   const detectedSubjects = subjectsByReference[reference];
   const selectedTarget = detectedSubjects.find((subject) => subject.id === targetId) ?? detectedSubjects[1];
   const currentVersion = versions.find((version) => version.id === activeVersion);
+  const previewDialogVersion = versions.find((version) => version.id === previewDialogVersionId) ?? archivedVersions.find((version) => version.id === previewDialogVersionId);
   const currentHasGeneratedOutput = isDisplayableOutput(currentVersion?.outputUrl);
   const textReferenceVersion = versions.find((version) => version.id === textReferenceVersionId && isSeedanceReferenceVideoCompatible(version));
   const textPreviewVersion = textResultReady ? currentVersion : textReferenceVersion;
@@ -1512,17 +1539,6 @@ function App() {
       ? { start: 0, end: TOTAL_DURATION, duration: TOTAL_DURATION }
       : segment ?? { start: 0, end: TOTAL_DURATION, duration: TOTAL_DURATION });
 
-  const applyVersionToSegment = (version: MotionVersion) => {
-    const nextSegment = segmentForVersion(version);
-    setActiveVersion(version.id);
-    setSegment(nextSegment);
-    setTime(nextSegment.start);
-    setPlaying(true);
-    navigate("create");
-    void api.logEvent({ projectId: session!.project.id, eventType: "version_applied", eventData: { versionId: version.id, segment: nextSegment } }).catch(() => undefined);
-    setToast(`Applied ${version.title} to ${formatTime(nextSegment.start)} – ${formatTime(nextSegment.end)}`);
-  };
-
   const archiveVersion = async (version: MotionVersion) => {
     await api.archiveVersion(version.id);
     if (activeVersion === version.id) setActiveVersion("");
@@ -1630,7 +1646,7 @@ function App() {
             <div className="version-card-heading"><span>V{versions.length - index}</span><div><strong>{version.title}</strong><small>{version.sourceType === "initial" ? "Initial Motion" : version.sourceType === "text_edit" ? "Text Edit" : "Motion Edit"}</small></div>{isActive && <em>Active</em>}</div>
             <div className="version-segment"><span>SEGMENT</span><strong>{formatTime(versionSegment.start)} – {formatTime(versionSegment.end)}</strong><small>{versionSegment.duration.toFixed(2)}s</small></div>
             <p className="version-description">{version.instruction || version.brief || "Generated motion take"}</p>
-            <div className="version-card-actions"><button onClick={() => { setActiveVersion(version.id); setToast(`V${versions.length - index} selected for preview`); }}>Preview</button><button className="primary" onClick={() => applyVersionToSegment(version)}>Apply to Segment</button><button onClick={() => void archiveVersion(version)}>Archive</button></div>
+            <div className="version-card-actions"><button className="primary" onClick={() => setPreviewDialogVersionId(version.id)}>Preview</button><button onClick={() => void archiveVersion(version)}>Archive</button></div>
           </article>;
         })}</div> : <div className="empty-versions panel"><Icon name="versions" /><h2>No versions yet</h2><p>Generate an initial motion in Create to begin comparing versions.</p><button className="primary" onClick={() => navigate("create")}>Go to Create</button></div>}
       </section>}
@@ -1713,7 +1729,7 @@ function App() {
                 <strong>{version.title}</strong>
                 <small>{version.sourceType === "initial" ? "Initial Motion" : version.sourceType === "text_edit" ? "Text Edit" : "Motion Edit"}</small>
               </div>
-              <button type="button" onClick={() => void deleteArchivedVersion(version)}>Delete</button>
+              <div className="archived-actions"><button type="button" onClick={() => setPreviewDialogVersionId(version.id)}>Preview</button><button type="button" onClick={() => void deleteArchivedVersion(version)}>Delete</button></div>
             </article>) : <p className="archived-empty">No archived versions.</p>}
           </div>}
         </aside>
@@ -1786,6 +1802,10 @@ function App() {
         setTextVersionPickerOpen(false);
         setTextVersionPickerDismissed(true);
       }}
+    />}
+    {previewDialogVersion && <VersionPreviewDialog
+      version={previewDialogVersion}
+      onClose={() => setPreviewDialogVersionId("")}
     />}
     {toast && <div className="toast" role="status">{toast}</div>}
   </main>;

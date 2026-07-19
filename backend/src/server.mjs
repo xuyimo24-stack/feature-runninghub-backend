@@ -5,9 +5,11 @@ import { spawn } from "node:child_process";
 import { basename, extname, resolve } from "node:path";
 import { Readable } from "node:stream";
 import { fileURLToPath } from "node:url";
+import ffmpegPath from "ffmpeg-static";
+import ffprobeStatic from "ffprobe-static";
 
 const backendDir = resolve(fileURLToPath(new URL("..", import.meta.url)));
-const storageDir = resolve(backendDir, "storage");
+const storageDir = resolve(process.env.MOTEXTURE_STORAGE_DIR || resolve(backendDir, "storage"));
 const assetDir = resolve(storageDir, "assets");
 const outputDir = resolve(storageDir, "outputs");
 const frameDir = resolve(storageDir, "frames");
@@ -25,6 +27,9 @@ const config = {
   arkBaseUrl: String(process.env.ARK_BASE_URL || "https://ark.cn-beijing.volces.com").replace(/\/$/, ""),
   arkApiKey: String(process.env.ARK_API_KEY || "").trim(),
   seedanceModel: String(process.env.SEEDANCE_MODEL || "doubao-seedance-2-0-260128").trim(),
+  frontendDistDir: process.env.FRONTEND_DIST_DIR ? resolve(process.env.FRONTEND_DIST_DIR) : "",
+  ffmpegPath: String(process.env.FFMPEG_PATH || ffmpegPath || "ffmpeg"),
+  ffprobePath: String(process.env.FFPROBE_PATH || ffprobeStatic?.path || "ffprobe"),
 };
 
 const seedanceModels = new Set([
@@ -179,7 +184,7 @@ function mediaUrl(kind, fileName) {
 
 async function probeVideoDimensions(filePath) {
   return new Promise((resolveProbe) => {
-    const ffprobe = spawn("ffprobe", [
+    const ffprobe = spawn(config.ffprobePath, [
       "-v", "error",
       "-select_streams", "v:0",
       "-show_entries", "stream=width,height",
@@ -233,7 +238,27 @@ function mimeFromFileName(fileName, fallback = "application/octet-stream") {
   if (ext === ".mp4") return "video/mp4";
   if (ext === ".webm") return "video/webm";
   if (ext === ".json") return "application/json";
+  if (ext === ".html") return "text/html; charset=utf-8";
+  if (ext === ".js") return "text/javascript; charset=utf-8";
+  if (ext === ".css") return "text/css; charset=utf-8";
+  if (ext === ".svg") return "image/svg+xml";
+  if (ext === ".ico") return "image/x-icon";
   return fallback;
+}
+
+async function sendFrontendFile(req, res, pathname) {
+  if (req.method !== "GET" && req.method !== "HEAD") return error(res, 405, "METHOD_NOT_ALLOWED", "请求方法不支持。");
+  const safeBase = resolve(config.frontendDistDir);
+  const requestedPath = pathname === "/" ? "index.html" : pathname.replace(/^\/+/, "");
+  let filePath = resolve(safeBase, requestedPath);
+  if (!filePath.startsWith(safeBase)) return error(res, 403, "FORBIDDEN", "资源不可访问。");
+  try {
+    const fileStat = await stat(filePath);
+    if (fileStat.isDirectory()) filePath = resolve(filePath, "index.html");
+  } catch {
+    filePath = resolve(safeBase, "index.html");
+  }
+  return sendFile(res, filePath, mimeFromFileName(filePath, "text/html; charset=utf-8"));
 }
 
 async function listExtractedFrames(versionId) {
@@ -263,7 +288,7 @@ async function extractVersionFrames(versionId) {
   if (existing.length) return existing;
   const pattern = resolve(targetDir, "frame_%06d.jpg");
   await new Promise((resolveFrames, rejectFrames) => {
-    const ffmpeg = spawn("ffmpeg", [
+    const ffmpeg = spawn(config.ffmpegPath, [
       "-hide_banner",
       "-loglevel", "error",
       "-y",
@@ -933,6 +958,7 @@ async function handleRequest(req, res) {
     if (req.method === "GET" && outputMatch) return await sendFile(res, resolve(outputDir, safeName(outputMatch[1], "output.mp4")), mimeFromFileName(outputMatch[1], "video/mp4"));
     const frameMatch = pathname.match(/^\/media\/frames\/([^/]+)\/(.+)$/);
     if (req.method === "GET" && frameMatch) return await sendFile(res, resolve(frameDir, safeName(frameMatch[1], "version"), safeName(frameMatch[2], "frame.jpg")), "image/jpeg");
+    if (config.frontendDistDir) return await sendFrontendFile(req, res, pathname);
     return error(res, 404, "NOT_FOUND", "资源不存在。");
   } catch (requestError) {
     if (res.headersSent) {
@@ -943,11 +969,21 @@ async function handleRequest(req, res) {
   }
 }
 
-await mkdir(assetDir, { recursive: true });
-await mkdir(outputDir, { recursive: true });
-await mkdir(frameDir, { recursive: true });
-await loadState();
+export async function startBackendServer() {
+  await mkdir(assetDir, { recursive: true });
+  await mkdir(outputDir, { recursive: true });
+  await mkdir(frameDir, { recursive: true });
+  await loadState();
+  const server = createServer(handleRequest);
+  await new Promise((resolveListen) => {
+    server.listen(config.port, "127.0.0.1", resolveListen);
+  });
+  const address = server.address();
+  const port = typeof address === "object" && address ? address.port : config.port;
+  console.log(`MotionLab backend listening on http://127.0.0.1:${port}`);
+  return { server, port };
+}
 
-createServer(handleRequest).listen(config.port, () => {
-  console.log(`MotionLab backend listening on ${config.publicBaseUrl}`);
-});
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  await startBackendServer();
+}
