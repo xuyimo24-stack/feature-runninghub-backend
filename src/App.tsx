@@ -362,6 +362,12 @@ function cloneGestureTracks(tracks: GestureTracks = {}): GestureTracks {
   };
 }
 
+function maxGestureTrackTime(tracks: GestureTracks = {}) {
+  return Math.max(0, ...(["left", "right"] as HandSide[]).flatMap((side) =>
+    (tracks[side] ?? []).map((track) => track[track.length - 1]?.t ?? 0)
+  ));
+}
+
 function isDisplayableOutput(outputUrl?: string) {
   return Boolean(outputUrl);
 }
@@ -664,6 +670,7 @@ function LiveCameraOverlay({
   const streamRef = useRef<MediaStream | null>(null);
   const frameRef = useRef<number | null>(null);
   const tracksRef = useRef<GestureTracks>({});
+  const recordingStartedAtRef = useRef<number | null>(null);
   const trackingModeRef = useRef(trackingMode);
   const pinchStatesRef = useRef<Record<HandSide, { pinching: boolean; pinchFrames: number; releaseFrames: number; startedAt: number }>>({
     left: { pinching: false, pinchFrames: 0, releaseFrames: 0, startedAt: 0 },
@@ -688,6 +695,8 @@ function LiveCameraOverlay({
   }, [trackingMode]);
   useEffect(() => {
     tracksRef.current = cloneGestureTracks(gestureTracks);
+    const hasAnyTrack = Boolean(gestureTracks.left?.some((track) => track.length) || gestureTracks.right?.some((track) => track.length));
+    if (!hasAnyTrack) recordingStartedAtRef.current = null;
   }, [gestureTracks]);
   const disableCamera = () => {
     stopTracking();
@@ -710,6 +719,8 @@ function LiveCameraOverlay({
       }
       const handLandmarker = await getHandLandmarker();
       tracksRef.current = cloneGestureTracks(gestureTracks);
+      const hasExistingTrack = Boolean(gestureTracks.left?.some((track) => track.length) || gestureTracks.right?.some((track) => track.length));
+      recordingStartedAtRef.current = hasExistingTrack ? performance.now() - maxGestureTrackTime(gestureTracks) : null;
       pinchStatesRef.current = {
         left: { pinching: false, pinchFrames: 0, releaseFrames: 0, startedAt: 0 },
         right: { pinching: false, pinchFrames: 0, releaseFrames: 0, startedAt: 0 },
@@ -750,10 +761,11 @@ function LiveCameraOverlay({
             const pinchDistance = Math.hypot(indexTip.x - thumbTip.x, indexTip.y - thumbTip.y);
             const isPinching = pinchDistance < 0.065;
             const pinchState = pinchStatesRef.current[side];
+            if (isPinching && recordingStartedAtRef.current === null) recordingStartedAtRef.current = performance.now();
             const nextPoint: GesturePoint = {
               x: Math.min(1, Math.max(0, 1 - indexTip.x)),
               y: Math.min(1, Math.max(0, indexTip.y)),
-              t: Math.max(0, Math.round(performance.now() - pinchState.startedAt)),
+              t: Math.max(0, Math.round(performance.now() - (recordingStartedAtRef.current ?? performance.now()))),
             };
 
             if (isPinching) {
@@ -761,8 +773,7 @@ function LiveCameraOverlay({
               pinchState.releaseFrames = 0;
               if (!pinchState.pinching && pinchState.pinchFrames >= 2) {
                 pinchState.pinching = true;
-                pinchState.startedAt = performance.now();
-                tracksRef.current = { ...tracksRef.current, [side]: [...(tracksRef.current[side] ?? []), [{ ...nextPoint, t: 0 }]] };
+                tracksRef.current = { ...tracksRef.current, [side]: [...(tracksRef.current[side] ?? []), [nextPoint]] };
                 tracksChanged = true;
               } else if (pinchState.pinching) {
                 const currentSegments = tracksRef.current[side] ?? [];
@@ -1264,7 +1275,7 @@ function App() {
     if (leftTracks.length) draft.leftHand = { pathPoints: leftTracks[leftTracks.length - 1], pathSegments: leftTracks, speedProfile: [smoothing / 100, sensitivity / 100, 0.6] };
     if (rightTracks.length) draft.rightHand = { pathPoints: rightTracks[rightTracks.length - 1], pathSegments: rightTracks, speedProfile: [smoothing / 100, sensitivity / 100, 0.6] };
     const endTimes = [...leftTracks, ...rightTracks].map((track) => track[track.length - 1]?.t).filter((value): value is number => typeof value === "number");
-    if (endTimes.length) draft.durationMs = Math.max(1, ...endTimes);
+    if (endTimes.length) draft.durationMs = Math.max(1, draftDurationMs, ...endTimes);
     return draft;
   }, [drawnGestureTracks, segment?.duration, sensitivity, smoothing]);
 

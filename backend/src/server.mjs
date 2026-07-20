@@ -352,23 +352,28 @@ async function deleteVersionFiles(version) {
 }
 
 function extractGestureTracks(gesture) {
-  return [gesture?.leftHand, gesture?.rightHand].flatMap((hand) => {
+  return [
+    { side: "left", hand: gesture?.leftHand },
+    { side: "right", hand: gesture?.rightHand },
+  ].flatMap(({ side, hand }) => {
     if (!hand) return [];
-    if (Array.isArray(hand.pathSegments) && hand.pathSegments.length) return hand.pathSegments.filter((track) => track?.length >= 2);
-    return hand.pathPoints?.length >= 2 ? [hand.pathPoints] : [];
+    if (Array.isArray(hand.pathSegments) && hand.pathSegments.length) {
+      return hand.pathSegments.filter((track) => track?.length >= 2).map((points) => ({ side, points }));
+    }
+    return hand.pathPoints?.length >= 2 ? [{ side, points: hand.pathPoints }] : [];
   });
 }
 
-function interpolatePoint(points, ratio) {
+function interpolatePointAtTime(points, targetTime) {
   if (!points.length) return { x: 0.5, y: 0.5 };
   if (points.length === 1) return points[0];
-  const firstTime = Number(points[0].t || 0);
-  const lastTime = Number(points.at(-1).t || firstTime + 1);
-  const targetTime = firstTime + (lastTime - firstTime) * ratio;
-  let nextIndex = points.findIndex((point) => Number(point.t || 0) >= targetTime);
+  const sortedPoints = [...points].sort((a, b) => Number(a.t || 0) - Number(b.t || 0));
+  if (targetTime <= Number(sortedPoints[0].t || 0)) return sortedPoints[0];
+  if (targetTime >= Number(sortedPoints.at(-1).t || 0)) return sortedPoints.at(-1);
+  let nextIndex = sortedPoints.findIndex((point) => Number(point.t || 0) >= targetTime);
   if (nextIndex <= 0) nextIndex = 1;
-  const previous = points[nextIndex - 1];
-  const next = points[nextIndex] || previous;
+  const previous = sortedPoints[nextIndex - 1];
+  const next = sortedPoints[nextIndex] || previous;
   const span = Math.max(1, Number(next.t || 0) - Number(previous.t || 0));
   const local = Math.max(0, Math.min(1, (targetTime - Number(previous.t || 0)) / span));
   return {
@@ -404,25 +409,31 @@ function gestureToWanMoveSpline(gesture, settings) {
   const frameCount = settings.frames;
   const tracks = extractGestureTracks(gesture);
   if (!tracks.length) throw new Error("缺少手势轨迹。");
-  const colors = ["#7258d6", "#f0b83f"];
-  const names = ["Left hand track", "Right hand track"];
-  const coordinates = tracks.map((points) =>
+  const durationMs = Math.max(1, Number(gesture?.durationMs || 0), ...tracks.map((track) => Number(track.points.at(-1)?.t || 0)));
+  const colors = { left: "#7258d6", right: "#f0b83f" };
+  const names = { left: "Left hand track", right: "Right hand track" };
+  const sideCounts = { left: 0, right: 0 };
+  const coordinates = tracks.map((track) =>
     Array.from({ length: frameCount }, (_, index) => {
-      const point = interpolatePoint(points, index / (frameCount - 1));
+      const targetTime = frameCount <= 1 ? 0 : durationMs * index / (frameCount - 1);
+      const point = interpolatePointAtTime(track.points, targetTime);
       return {
         x: Math.max(0, Math.min(targetWidth, Number(point.x) * targetWidth)),
         y: Math.max(0, Math.min(targetHeight, Number(point.y) * targetHeight)),
       };
     })
   );
-  const pointsStore = tracks.map((points, index) => ({
-    points: points.map((point) => ({
-      x: Math.max(0, Math.min(targetWidth, Number(point.x) * targetWidth)),
-      y: Math.max(0, Math.min(targetHeight, Number(point.y) * targetHeight)),
-    })),
-    color: colors[index] || "#2f80ed",
-    name: names[index] || `Track ${index + 1}`,
-  }));
+  const pointsStore = tracks.map((track) => {
+    sideCounts[track.side] += 1;
+    return {
+      points: track.points.map((point) => ({
+        x: Math.max(0, Math.min(targetWidth, Number(point.x) * targetWidth)),
+        y: Math.max(0, Math.min(targetHeight, Number(point.y) * targetHeight)),
+      })),
+      color: colors[track.side] || "#2f80ed",
+      name: `${names[track.side] || "Hand track"} ${sideCounts[track.side]}`,
+    };
+  });
   return {
     coordinates: JSON.stringify(coordinates),
     pointsStore: JSON.stringify(pointsStore),
