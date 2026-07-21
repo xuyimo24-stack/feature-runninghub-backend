@@ -348,6 +348,8 @@ function versionForJob(input, job, outputUrl, outputType = "video", mimeType = "
 async function deleteVersionFiles(version) {
   const outputName = safeName(version.fileName || basename(version.outputUrl || ""), "");
   if (outputName) await unlink(resolve(outputDir, outputName)).catch(() => undefined);
+  const motionMapName = safeName(basename(version.motionMapUrl || ""), "");
+  if (motionMapName) await unlink(resolve(outputDir, motionMapName)).catch(() => undefined);
   await rm(resolve(frameDir, safeName(version.id, "version")), { recursive: true, force: true }).catch(() => undefined);
 }
 
@@ -491,11 +493,12 @@ async function uploadRunningHubImage(asset, apiKey) {
   return result.data.fileName;
 }
 
-async function downloadRunningHubOutput(url, job) {
+async function downloadRunningHubOutput(url, job, label = "") {
   const response = await fetch(url);
   if (!response.ok) throw new Error(`RunningHub 视频下载失败：${response.status}`);
   const contentType = response.headers.get("content-type") || "video/mp4";
-  const outputName = `${job.id}${extensionFromMime(contentType, ".mp4")}`;
+  const suffix = label ? `-${safeName(label, "extra").replace(/\.[^.]+$/, "")}` : "";
+  const outputName = `${job.id}${suffix}${extensionFromMime(contentType, ".mp4")}`;
   const target = resolve(outputDir, outputName);
   await writeFile(target, Buffer.from(await response.arrayBuffer()));
   return {
@@ -755,7 +758,16 @@ async function runRunningHub(input, apiKey, job) {
         const videos = results.filter((item) => item?.url && /video|mp4|mov|webm/i.test(String(item.outputType || item.url)));
         const preferred = videos.find((item) => String(item.nodeId || "") === "92") || videos.at(-1);
         if (!preferred?.url) throw new Error(`RunningHub 任务完成，但没有返回视频。（RunningHub taskId: ${taskId}）`);
-        return downloadRunningHubOutput(preferred.url, job);
+        const motionMap = videos.find((item) => String(item.nodeId || "") === "30" && item.url !== preferred.url)
+          || videos.find((item) => String(item.nodeId || "") === "90" && item.url !== preferred.url)
+          || videos.find((item) => item.url !== preferred.url);
+        const output = await downloadRunningHubOutput(preferred.url, job);
+        if (motionMap?.url) {
+          const mapOutput = await downloadRunningHubOutput(motionMap.url, job, "motion-map");
+          output.motionMapUrl = mapOutput.outputUrl;
+          output.motionMapRemoteUrl = mapOutput.remoteOutputUrl;
+        }
+        return output;
       }
     }
     throw new Error(`RunningHub 生成超过 35 分钟，已停止等待。（RunningHub taskId: ${taskId}）`);
@@ -788,6 +800,8 @@ async function runJob(job, input, keys) {
     await new Promise((resolveTimer) => setTimeout(resolveTimer, 300));
     const version = await enrichVersionMediaInfo(versionForJob(input, job, result.outputUrl, "video", result.mimeType || "video/mp4", {
       remoteOutputUrl: result.remoteOutputUrl,
+      motionMapUrl: result.motionMapUrl || null,
+      motionMapRemoteUrl: result.motionMapRemoteUrl || null,
       provider: input.mode === "motion_edit" ? "runninghub" : "seedance",
       model: input.mode === "motion_edit" ? null : normalizeSeedanceModel(input?.settings?.seedanceModel),
     }));

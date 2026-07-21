@@ -17,6 +17,8 @@ export interface MotionVersion {
   mimeType?: string;
   fileName?: string;
   remoteOutputUrl?: string | null;
+  motionMapUrl?: string | null;
+  motionMapRemoteUrl?: string | null;
   videoWidth?: number;
   videoHeight?: number;
   pixelCount?: number;

@@ -846,26 +846,30 @@ function TrajectoryPreview({ gestureTracks }: { gestureTracks: GestureTracks }) 
 function ReferencePathPreview({
   referencePreviewUrl,
   gestureTracks,
+  motionMapUrl,
 }: {
   referencePreviewUrl?: string;
   gestureTracks: GestureTracks;
+  motionMapUrl?: string;
 }) {
   return <section className="reference-path-panel">
     <h2><span>4</span> MOTION MAP</h2>
     <div className="reference-path-canvas">
-      {referencePreviewUrl ? <img src={referencePreviewUrl} alt="Reference with trajectory overlay" /> : <div className="reference-path-empty"><Icon name="camera" /></div>}
-      <svg className="reference-path-overlay" viewBox={`0 0 ${STAGE_VIEWBOX_WIDTH} ${STAGE_VIEWBOX_HEIGHT}`} aria-hidden="true">
-        {gestureTracks.left?.map((track, index) => {
-          const path = gesturePointsToPath(track);
-          return path ? <path key={`left-${index}`} className="left-hand-path" d={path} /> : null;
-        })}
-        {gestureTracks.right?.map((track, index) => {
-          const path = gesturePointsToPath(track);
-          return path ? <path key={`right-${index}`} className="right-hand-path" d={path} /> : null;
-        })}
-        {gestureTracks.left?.map((track, index) => track.length >= 2 ? <g key={`left-nodes-${index}`}><circle className="left-hand-node" cx={track[0].x * STAGE_VIEWBOX_WIDTH} cy={track[0].y * STAGE_VIEWBOX_HEIGHT} r="8" /><circle className="left-hand-node" cx={track[track.length - 1].x * STAGE_VIEWBOX_WIDTH} cy={track[track.length - 1].y * STAGE_VIEWBOX_HEIGHT} r="8" /></g> : null)}
-        {gestureTracks.right?.map((track, index) => track.length >= 2 ? <g key={`right-nodes-${index}`}><circle className="right-hand-node" cx={track[0].x * STAGE_VIEWBOX_WIDTH} cy={track[0].y * STAGE_VIEWBOX_HEIGHT} r="8" /><circle className="right-hand-node" cx={track[track.length - 1].x * STAGE_VIEWBOX_WIDTH} cy={track[track.length - 1].y * STAGE_VIEWBOX_HEIGHT} r="8" /></g> : null)}
-      </svg>
+      {motionMapUrl ? <video className="reference-path-video" src={motionMapUrl} muted autoPlay loop playsInline preload="metadata" /> : <>
+        {referencePreviewUrl ? <img src={referencePreviewUrl} alt="Reference with trajectory overlay" /> : <div className="reference-path-empty"><Icon name="camera" /></div>}
+        <svg className="reference-path-overlay" viewBox={`0 0 ${STAGE_VIEWBOX_WIDTH} ${STAGE_VIEWBOX_HEIGHT}`} aria-hidden="true">
+          {gestureTracks.left?.map((track, index) => {
+            const path = gesturePointsToPath(track);
+            return path ? <path key={`left-${index}`} className="left-hand-path" d={path} /> : null;
+          })}
+          {gestureTracks.right?.map((track, index) => {
+            const path = gesturePointsToPath(track);
+            return path ? <path key={`right-${index}`} className="right-hand-path" d={path} /> : null;
+          })}
+          {gestureTracks.left?.map((track, index) => track.length >= 2 ? <g key={`left-nodes-${index}`}><circle className="left-hand-node" cx={track[0].x * STAGE_VIEWBOX_WIDTH} cy={track[0].y * STAGE_VIEWBOX_HEIGHT} r="8" /><circle className="left-hand-node" cx={track[track.length - 1].x * STAGE_VIEWBOX_WIDTH} cy={track[track.length - 1].y * STAGE_VIEWBOX_HEIGHT} r="8" /></g> : null)}
+          {gestureTracks.right?.map((track, index) => track.length >= 2 ? <g key={`right-nodes-${index}`}><circle className="right-hand-node" cx={track[0].x * STAGE_VIEWBOX_WIDTH} cy={track[0].y * STAGE_VIEWBOX_HEIGHT} r="8" /><circle className="right-hand-node" cx={track[track.length - 1].x * STAGE_VIEWBOX_WIDTH} cy={track[track.length - 1].y * STAGE_VIEWBOX_HEIGHT} r="8" /></g> : null)}
+        </svg>
+      </>}
     </div>
   </section>;
 }
@@ -1642,7 +1646,7 @@ function App() {
           ] as Array<[HandTrackingMode, string]>).map(([mode, label]) => <button key={mode} className={trackingMode === mode ? "active" : ""} onClick={() => setTrackingMode(mode)}>{label}</button>)}</div></section>
           <section className="capture-preview-panel"><h2><span>2</span> LIVE INPUT</h2><div className="capture-preview-grid"><LiveCameraOverlay trackingMode={trackingMode} gestureTracks={drawnGestureTracks} onGestureTracksChange={setDrawnGestureTracks} onTrackedHandsChange={setTrackedHands} /><TrajectoryPreview gestureTracks={drawnGestureTracks} /></div></section>
           <section><h2><span>3</span> MOTION PROPERTY</h2><select aria-label="Motion property" value={motionProperty} onChange={(event) => setMotionProperty(event.target.value)}>{propertyOptions[selectedTarget.type].map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}</select></section>
-          <ReferencePathPreview referencePreviewUrl={motionReferenceInputUrl} gestureTracks={drawnGestureTracks} />
+          <ReferencePathPreview referencePreviewUrl={motionReferenceInputUrl} gestureTracks={drawnGestureTracks} motionMapUrl={currentVersion?.sourceType === "motion_edit" ? currentVersion.motionMapUrl ?? undefined : undefined} />
           <div className="capture-actions"><button className="primary wide" disabled={actualBusy || !motionReferencePreviewUrl} onClick={() => void submitGeneration("motion_edit")}>{actualBusy ? "Generating…" : "Generate"}</button></div>
         </aside>
       </div>}
