@@ -1158,6 +1158,7 @@ function App() {
   const [motionReferenceFile, setMotionReferenceFile] = useState<File | null>(null);
   const [motionReferencePreviewUrl, setMotionReferencePreviewUrl] = useState("");
   const [motionReferenceSourceVersionId, setMotionReferenceSourceVersionId] = useState("");
+  const [motionInputPendingGeneration, setMotionInputPendingGeneration] = useState(false);
   const [uploading, setUploading] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [lastMode, setLastMode] = useState<JobMode>("initial");
@@ -1261,11 +1262,14 @@ function App() {
       }
       setPlaying(true);
       if (result.job.mode === "text_edit") setTextResultReady(true);
-      if (result.job.mode === "motion_edit") setToast("Motion generated");
+      if (result.job.mode === "motion_edit") {
+        setMotionInputPendingGeneration(false);
+        setToast("Motion generated");
+      }
       else setToast("Generation completed");
     } else if (result.job.status === "FAILED") setJobError({ code: result.job.error?.code ?? "GENERATION_FAILED", message: result.job.error?.message ?? "Generation failed." });
     else if (result.job.status === "CANCELLED") setToast("Generation cancelled");
-  }, [refreshVersions, segment, setActiveVersion, setJobError, setPlaying, setTextResultReady, setToast, setVersionSegments]);
+  }, [refreshVersions, segment, setActiveVersion, setJobError, setMotionInputPendingGeneration, setPlaying, setTextResultReady, setToast, setVersionSegments]);
   const { result: jobResult, connectionError } = useJobPolling(activeJobId, { onSettled: onJobSettled });
   const isTerminal = jobResult && ["SUCCEEDED", "FAILED", "CANCELLED"].includes(jobResult.job.status);
   const actualBusy = submitting || uploading || Boolean(activeJobId && (!jobResult || !isTerminal));
@@ -1296,6 +1300,10 @@ function App() {
     if (mode === "motion_edit" && !aiWorkflowApiKey.trim()) { setToast("Add RunningHub API key in Setting first."); return; }
     const runningHubWorkflowId = normalizeRunningHubWorkflowId(aiWorkflowId) || DEFAULT_RUNNINGHUB_WORKFLOW_ID;
     setJobError(null); setLastMode(mode); setSubmitting(true);
+    if (mode === "motion_edit") {
+      setMotionInputPendingGeneration(true);
+      setPlaying(false);
+    }
     const createGenerationJob = async (forceReferenceUpload = false) => {
       const textBaseVersionId = textReferenceVersion?.id;
       const uploadFile = mode === "motion_edit" ? motionReferenceFile : pendingFile;
@@ -1596,7 +1604,7 @@ function App() {
 
   const renderStatus = () => <>{statusLabel && actualBusy && <div className="job-status"><span>{statusLabel}</span><button onClick={() => activeJobId && void api.cancelJob(activeJobId)}>Cancel</button></div>}{connectionError && <div className="connection-warning">连接暂时不稳定，前端会继续重试任务状态。</div>}{jobError && <div className="job-error"><div><strong>{jobError.message}</strong><small>Error {jobError.code}</small></div><button onClick={() => setJobError(null)}>Dismiss</button></div>}</>;
   const hasGeneratedOutput = currentHasGeneratedOutput;
-  const motionGeneratedOutput = page === "motion" && currentVersion?.sourceType === "motion_edit" && currentHasGeneratedOutput;
+  const motionGeneratedOutput = page === "motion" && !motionInputPendingGeneration && currentVersion?.sourceType === "motion_edit" && currentHasGeneratedOutput;
   const motionReferenceInputUrl = motionReferencePreviewUrl || referencePreviewUrl;
   const cropBoxStyle = cropDraft ? {
     left: `${cropDraft.cropX / cropDraft.naturalWidth * 100}%`,
@@ -1637,7 +1645,7 @@ function App() {
       </div>}
 
       {page === "motion" && <div className="edit-workspace motion-workspace page-workspace">
-        <section ref={motionPreviewRef} className="panel focused-preview motion-focused"><div className="panel-title-row"><h2>MOTION PREVIEW</h2><div className="preview-toolbar"><button onClick={() => setMotionFramePickerOpen(true)}>Choose Frame</button><button className={showPath ? "active" : ""} onClick={() => setShowPath(!showPath)}>{showPath ? "Hide Path" : "Show Path"}</button></div></div><div className="motion-stage-wrap"><MotionStage referencePreviewUrl={hasGeneratedOutput ? motionReferenceInputUrl : undefined} mode="motion" playing={playing} currentTime={time} segment={segment} onTimeChange={setTime} onDurationChange={handleMediaDurationChange} onPlayingChange={setPlaying} fitView={false} showPath={showPath} previewUrl={motionGeneratedOutput ? currentVersion?.outputUrl : undefined} previewType={currentVersion?.outputType} gestureTracks={drawnGestureTracks} trackedHands={trackedHands} selectedPath={selectedPath} onSelectPath={setSelectedPath} pending={!hasGeneratedOutput && !motionReferencePreviewUrl} /></div>{motionGeneratedOutput && <PlaybackControls time={time} setTime={setTime} playing={playing} setPlaying={setPlaying} duration={mediaDuration} segment={segment} onFullscreen={() => toggleFullscreen(motionPreviewRef.current)} />}<div className="path-actions"><button onClick={deleteSelectedPath} disabled={!selectedPath}>Delete Path</button></div>{renderStatus()}</section>
+        <section ref={motionPreviewRef} className="panel focused-preview motion-focused"><div className="panel-title-row"><h2>MOTION PREVIEW</h2><div className="preview-toolbar"><button onClick={() => setMotionFramePickerOpen(true)}>Choose Frame</button><button className={showPath ? "active" : ""} onClick={() => setShowPath(!showPath)}>{showPath ? "Hide Path" : "Show Path"}</button></div></div><div className="motion-stage-wrap"><MotionStage referencePreviewUrl={motionReferenceInputUrl || undefined} mode="motion" playing={playing} currentTime={time} segment={segment} onTimeChange={setTime} onDurationChange={handleMediaDurationChange} onPlayingChange={setPlaying} fitView={false} showPath={showPath} previewUrl={motionGeneratedOutput ? currentVersion?.outputUrl : undefined} previewType={currentVersion?.outputType} gestureTracks={drawnGestureTracks} trackedHands={trackedHands} selectedPath={selectedPath} onSelectPath={setSelectedPath} pending={!motionGeneratedOutput && !motionReferenceInputUrl} /></div>{motionGeneratedOutput && <PlaybackControls time={time} setTime={setTime} playing={playing} setPlaying={setPlaying} duration={mediaDuration} segment={segment} onFullscreen={() => toggleFullscreen(motionPreviewRef.current)} />}<div className="path-actions"><button onClick={deleteSelectedPath} disabled={!selectedPath}>Delete Path</button></div>{renderStatus()}</section>
         <aside className="panel mapping-inspector">
           <section><h2><span>1</span> CONTROL HAND</h2><div className="hand-mode-grid">{([
             ["left", "Left Hand"],
@@ -1646,7 +1654,7 @@ function App() {
           ] as Array<[HandTrackingMode, string]>).map(([mode, label]) => <button key={mode} className={trackingMode === mode ? "active" : ""} onClick={() => setTrackingMode(mode)}>{label}</button>)}</div></section>
           <section className="capture-preview-panel"><h2><span>2</span> LIVE INPUT</h2><div className="capture-preview-grid"><LiveCameraOverlay trackingMode={trackingMode} gestureTracks={drawnGestureTracks} onGestureTracksChange={setDrawnGestureTracks} onTrackedHandsChange={setTrackedHands} /><TrajectoryPreview gestureTracks={drawnGestureTracks} /></div></section>
           <section><h2><span>3</span> MOTION PROPERTY</h2><select aria-label="Motion property" value={motionProperty} onChange={(event) => setMotionProperty(event.target.value)}>{propertyOptions[selectedTarget.type].map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}</select></section>
-          <ReferencePathPreview referencePreviewUrl={motionReferenceInputUrl} gestureTracks={drawnGestureTracks} motionMapUrl={currentVersion?.sourceType === "motion_edit" ? currentVersion.motionMapUrl ?? undefined : undefined} />
+          <ReferencePathPreview referencePreviewUrl={motionReferenceInputUrl} gestureTracks={drawnGestureTracks} motionMapUrl={motionGeneratedOutput ? currentVersion?.motionMapUrl ?? undefined : undefined} />
           <div className="capture-actions"><button className="primary wide" disabled={actualBusy || !motionReferencePreviewUrl} onClick={() => void submitGeneration("motion_edit")}>{actualBusy ? "Generating…" : "Generate"}</button></div>
         </aside>
       </div>}
@@ -1796,7 +1804,11 @@ function App() {
         setMotionReferencePreviewUrl(previewUrl);
         setMotionReferenceAssetId(null);
         setMotionReferenceSourceVersionId(versionId);
-        setActiveVersion(versionId);
+        setActiveVersion("");
+        setMotionInputPendingGeneration(true);
+        setPlaying(false);
+        setTime(segment?.start ?? 0);
+        setJobError(null);
         setMotionFramePickerOpen(false);
         setToast("Motion input frame selected");
       }}
