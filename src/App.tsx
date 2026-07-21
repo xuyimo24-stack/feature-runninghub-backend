@@ -372,6 +372,30 @@ function isDisplayableOutput(outputUrl?: string) {
   return Boolean(outputUrl);
 }
 
+async function isMostlyDarkFrame(url: string) {
+  const image = new Image();
+  image.crossOrigin = "anonymous";
+  await new Promise<void>((resolveImage, rejectImage) => {
+    image.onload = () => resolveImage();
+    image.onerror = () => rejectImage(new Error("Could not inspect frame."));
+    image.src = url;
+  });
+  const canvas = document.createElement("canvas");
+  const sampleWidth = 32;
+  const sampleHeight = 18;
+  canvas.width = sampleWidth;
+  canvas.height = sampleHeight;
+  const context = canvas.getContext("2d", { willReadFrequently: true });
+  if (!context) return false;
+  context.drawImage(image, 0, 0, sampleWidth, sampleHeight);
+  const { data } = context.getImageData(0, 0, sampleWidth, sampleHeight);
+  let total = 0;
+  for (let index = 0; index < data.length; index += 4) {
+    total += (data[index] + data[index + 1] + data[index + 2]) / 3;
+  }
+  return total / (sampleWidth * sampleHeight) < 10;
+}
+
 function MotionStage({
   referencePreviewUrl,
   previewUrl,
@@ -947,6 +971,25 @@ function MotionFramePicker({
         setFrameTime(firstFrame.time);
         setSelectedFrameUrl(firstFrame.url);
       }
+      void (async () => {
+        for (const frame of response.frames) {
+          try {
+            if (!(await isMostlyDarkFrame(frame.url))) {
+              if (!cancelled) {
+                setFrameTime(frame.time);
+                setSelectedFrameUrl(frame.url);
+              }
+              return;
+            }
+          } catch {
+            if (!cancelled) {
+              setFrameTime(frame.time);
+              setSelectedFrameUrl(frame.url);
+            }
+            return;
+          }
+        }
+      })();
     }).catch(() => {
       if (!cancelled) setFrameChoices([]);
     }).finally(() => {

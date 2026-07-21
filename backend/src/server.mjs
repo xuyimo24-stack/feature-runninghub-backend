@@ -1,6 +1,6 @@
 import { createServer } from "node:http";
-import { createReadStream } from "node:fs";
-import { mkdir, readFile, readdir, rm, stat, unlink, writeFile } from "node:fs/promises";
+import { createReadStream, existsSync } from "node:fs";
+import { chmod, mkdir, readFile, readdir, rm, stat, unlink, writeFile } from "node:fs/promises";
 import { spawn } from "node:child_process";
 import { basename, extname, resolve } from "node:path";
 import { Readable } from "node:stream";
@@ -15,6 +15,8 @@ const outputDir = resolve(storageDir, "outputs");
 const frameDir = resolve(storageDir, "frames");
 const eventsPath = resolve(storageDir, "events.ndjson");
 const statePath = resolve(storageDir, "state.json");
+const homebrewFfmpegPath = "/opt/homebrew/bin/ffmpeg";
+const homebrewFfprobePath = "/opt/homebrew/bin/ffprobe";
 
 const config = {
   port: Number(process.env.PORT || 3000),
@@ -28,8 +30,8 @@ const config = {
   arkApiKey: String(process.env.ARK_API_KEY || "").trim(),
   seedanceModel: String(process.env.SEEDANCE_MODEL || "doubao-seedance-2-0-260128").trim(),
   frontendDistDir: process.env.FRONTEND_DIST_DIR ? resolve(process.env.FRONTEND_DIST_DIR) : "",
-  ffmpegPath: String(process.env.FFMPEG_PATH || ffmpegPath || "ffmpeg"),
-  ffprobePath: String(process.env.FFPROBE_PATH || ffprobeStatic?.path || "ffprobe"),
+  ffmpegPath: String(process.env.FFMPEG_PATH || (existsSync(homebrewFfmpegPath) ? homebrewFfmpegPath : ffmpegPath) || "ffmpeg"),
+  ffprobePath: String(process.env.FFPROBE_PATH || (existsSync(homebrewFfprobePath) ? homebrewFfprobePath : ffprobeStatic?.path) || "ffprobe"),
 };
 
 const seedanceModels = new Set([
@@ -68,6 +70,15 @@ async function saveState() {
 
 function nowIso() {
   return new Date().toISOString();
+}
+
+async function ensureExecutable(filePath) {
+  if (!filePath || !filePath.includes("/")) return;
+  try {
+    await chmod(filePath, 0o755);
+  } catch {
+    // The bundled binary may already be executable or managed by the OS.
+  }
 }
 
 function makeId(prefix) {
@@ -286,6 +297,7 @@ async function extractVersionFrames(versionId) {
   await mkdir(targetDir, { recursive: true });
   const existing = await listExtractedFrames(versionId);
   if (existing.length) return existing;
+  await ensureExecutable(config.ffmpegPath);
   const pattern = resolve(targetDir, "frame_%06d.jpg");
   await new Promise((resolveFrames, rejectFrames) => {
     const ffmpeg = spawn(config.ffmpegPath, [
