@@ -5,6 +5,7 @@ import { apiRequest, resolveApiUrl } from "./client";
 const normalizeVersion = (version: MotionVersion): MotionVersion => ({
   ...version,
   outputUrl: resolveApiUrl(version.outputUrl) ?? version.outputUrl,
+  previewUrl: version.previewUrl ? resolveApiUrl(version.previewUrl) ?? version.previewUrl : version.previewUrl,
   motionMapUrl: version.motionMapUrl ? resolveApiUrl(version.motionMapUrl) ?? version.motionMapUrl : version.motionMapUrl,
 });
 

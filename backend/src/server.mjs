@@ -812,6 +812,8 @@ async function runJob(job, input, keys) {
     await new Promise((resolveTimer) => setTimeout(resolveTimer, 300));
     const version = await enrichVersionMediaInfo(versionForJob(input, job, result.outputUrl, "video", result.mimeType || "video/mp4", {
       remoteOutputUrl: result.remoteOutputUrl,
+      previewUrl: result.motionMapUrl || result.outputUrl,
+      previewRemoteUrl: result.motionMapRemoteUrl || result.remoteOutputUrl,
       motionMapUrl: result.motionMapUrl || null,
       motionMapRemoteUrl: result.motionMapRemoteUrl || null,
       provider: input.mode === "motion_edit" ? "runninghub" : "seedance",
