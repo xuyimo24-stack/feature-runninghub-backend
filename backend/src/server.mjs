@@ -89,6 +89,33 @@ function safeName(name, fallback) {
   return basename(String(name || fallback)).replace(/[/:\\]/g, "-").trim() || fallback;
 }
 
+function safeDecode(value) {
+  try {
+    return decodeURIComponent(String(value || ""));
+  } catch {
+    return String(value || "");
+  }
+}
+
+function safeRelativeName(name, fallback) {
+  const parts = String(name || "")
+    .split(/[\\/]+/)
+    .map((part) => safeName(safeDecode(part), ""))
+    .filter(Boolean);
+  return parts.length ? parts.join("/") : fallback;
+}
+
+function outputRelativeNameFromUrl(outputUrl, fallback = "output.mp4") {
+  const text = String(outputUrl || "");
+  const marker = "/media/outputs/";
+  const index = text.indexOf(marker);
+  return safeRelativeName(index >= 0 ? text.slice(index + marker.length) : basename(text), fallback);
+}
+
+function resolveOutputPath(relativeName, fallback = "output.mp4") {
+  return resolve(outputDir, ...safeRelativeName(relativeName, fallback).split("/"));
+}
+
 function extensionFromMime(mimeType, fallback = ".bin") {
   return {
     "image/png": ".png",
@@ -190,7 +217,7 @@ function seedanceApiKeyFromRequest(req) {
 }
 
 function mediaUrl(kind, fileName) {
-  return `/media/${kind}/${encodeURIComponent(fileName)}`;
+  return `/media/${kind}/${safeRelativeName(fileName, "file").split("/").map(encodeURIComponent).join("/")}`;
 }
 
 async function probeVideoDimensions(filePath) {
@@ -223,9 +250,9 @@ async function probeVideoDimensions(filePath) {
 async function enrichVersionMediaInfo(version) {
   if (!version || version.outputType !== "video") return version;
   if (version.videoWidth && version.videoHeight && version.pixelCount) return version;
-  const outputName = safeName(version.fileName || basename(version.outputUrl || ""), "");
+  const outputName = outputRelativeNameFromUrl(version.outputUrl, version.fileName || "output.mp4");
   if (!outputName) return version;
-  const dimensions = await probeVideoDimensions(resolve(outputDir, outputName));
+  const dimensions = await probeVideoDimensions(resolveOutputPath(outputName));
   if (!dimensions) return version;
   Object.assign(version, dimensions);
   return version;
@@ -358,10 +385,12 @@ function versionForJob(input, job, outputUrl, outputType = "video", mimeType = "
 }
 
 async function deleteVersionFiles(version) {
-  const outputName = safeName(version.fileName || basename(version.outputUrl || ""), "");
-  if (outputName) await unlink(resolve(outputDir, outputName)).catch(() => undefined);
-  const motionMapName = safeName(basename(version.motionMapUrl || ""), "");
-  if (motionMapName) await unlink(resolve(outputDir, motionMapName)).catch(() => undefined);
+  const outputNames = new Set([
+    outputRelativeNameFromUrl(version.outputUrl || "", ""),
+    outputRelativeNameFromUrl(version.motionMapUrl || "", ""),
+    outputRelativeNameFromUrl(version.previewUrl || "", ""),
+  ].filter(Boolean));
+  for (const outputName of outputNames) await unlink(resolveOutputPath(outputName)).catch(() => undefined);
   await rm(resolve(frameDir, safeName(version.id, "version")), { recursive: true, force: true }).catch(() => undefined);
 }
 
@@ -510,11 +539,14 @@ async function downloadRunningHubOutput(url, job, label = "") {
   if (!response.ok) throw new Error(`RunningHub 视频下载失败：${response.status}`);
   const contentType = response.headers.get("content-type") || "video/mp4";
   const suffix = label ? `-${safeName(label, "extra").replace(/\.[^.]+$/, "")}` : "";
+  const category = label ? "runninghub/motion-map" : "runninghub/final";
   const outputName = `${job.id}${suffix}${extensionFromMime(contentType, ".mp4")}`;
-  const target = resolve(outputDir, outputName);
+  const outputRelativeName = `${category}/${outputName}`;
+  await mkdir(resolve(outputDir, ...category.split("/")), { recursive: true });
+  const target = resolveOutputPath(outputRelativeName);
   await writeFile(target, Buffer.from(await response.arrayBuffer()));
   return {
-    outputUrl: mediaUrl("outputs", outputName),
+    outputUrl: mediaUrl("outputs", outputRelativeName),
     remoteOutputUrl: url,
     mimeType: contentType,
   };
@@ -603,11 +635,14 @@ async function downloadRemoteVideo(url, job, providerName) {
   const response = await fetch(url);
   if (!response.ok) throw new Error(`${providerName} 视频下载失败：${response.status}`);
   const contentType = response.headers.get("content-type") || "video/mp4";
+  const category = `${safeName(providerName, "provider").toLowerCase()}/final`;
   const outputName = `${job.id}${extensionFromMime(contentType, ".mp4")}`;
-  const target = resolve(outputDir, outputName);
+  const outputRelativeName = `${category}/${outputName}`;
+  await mkdir(resolve(outputDir, ...category.split("/")), { recursive: true });
+  const target = resolveOutputPath(outputRelativeName);
   await writeFile(target, Buffer.from(await response.arrayBuffer()));
   return {
-    outputUrl: mediaUrl("outputs", outputName),
+    outputUrl: mediaUrl("outputs", outputRelativeName),
     remoteOutputUrl: url,
     mimeType: contentType,
   };
@@ -994,7 +1029,7 @@ async function handleRequest(req, res) {
     const assetMatch = pathname.match(/^\/media\/assets\/(.+)$/);
     if (req.method === "GET" && assetMatch) return await sendFile(res, resolve(assetDir, safeName(assetMatch[1], "asset.bin")), mimeFromFileName(assetMatch[1]));
     const outputMatch = pathname.match(/^\/media\/outputs\/(.+)$/);
-    if (req.method === "GET" && outputMatch) return await sendFile(res, resolve(outputDir, safeName(outputMatch[1], "output.mp4")), mimeFromFileName(outputMatch[1], "video/mp4"));
+    if (req.method === "GET" && outputMatch) return await sendFile(res, resolveOutputPath(outputMatch[1]), mimeFromFileName(outputMatch[1], "video/mp4"));
     const frameMatch = pathname.match(/^\/media\/frames\/([^/]+)\/(.+)$/);
     if (req.method === "GET" && frameMatch) return await sendFile(res, resolve(frameDir, safeName(frameMatch[1], "version"), safeName(frameMatch[2], "frame.jpg")), "image/jpeg");
     if (config.frontendDistDir) return await sendFrontendFile(req, res, pathname);

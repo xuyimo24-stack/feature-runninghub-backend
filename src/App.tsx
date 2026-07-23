@@ -926,18 +926,18 @@ function VersionPreviewDialog({
   version: MotionVersion;
   onClose: () => void;
 }) {
-  const { previewUrl, imageOutput, isMotionMapPreview } = getVersionPreviewMedia(version);
-  const showOutput = isDisplayableOutput(previewUrl);
+  const imageOutput = version.outputType.match(/image|gif|png|jpe?g|webp/i);
+  const showOutput = isDisplayableOutput(version.outputUrl);
   return <div className="version-preview-backdrop" role="dialog" aria-modal="true" aria-labelledby="version-preview-title">
     <div className="version-preview-dialog">
       <div className="version-preview-dialog-heading">
-        <div><h2 id="version-preview-title">{version.title}</h2><p>{isMotionMapPreview ? "Motion Map Preview" : version.sourceType === "initial" ? "Initial Motion" : version.sourceType === "text_edit" ? "Text Edit" : "Motion Edit"}</p></div>
+        <div><h2 id="version-preview-title">{version.title}</h2><p>{version.sourceType === "initial" ? "Initial Motion" : version.sourceType === "text_edit" ? "Text Edit" : "Motion Edit"}</p></div>
         <button className="version-preview-dialog-close" type="button" aria-label="Close preview" onClick={onClose}>Close</button>
       </div>
       <div className="version-preview-player">
         {showOutput ? imageOutput
-          ? <img src={previewUrl} alt={`${version.title} full preview`} />
-          : <video src={previewUrl} controls autoPlay muted playsInline preload="metadata" />
+          ? <img src={version.outputUrl} alt={`${version.title} full preview`} />
+          : <video src={version.outputUrl} controls autoPlay muted playsInline preload="metadata" />
           : <div className="version-empty-preview" />}
       </div>
     </div>
