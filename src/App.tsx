@@ -4,7 +4,7 @@ import { ApiRequestError } from "./api/client";
 import { useJobPolling } from "./hooks/useJobPolling";
 import { useParticipantSession } from "./hooks/useParticipantSession";
 import { useProjectVersions } from "./hooks/useProjectVersions";
-import { JOB_STATUS_LABELS, type GestureData, type GesturePoint, type GetJobResponse, type JobMode, type MotionVersion } from "./types";
+import { JOB_STATUS_LABELS, type CameraMotionData, type GestureData, type GesturePoint, type GetJobResponse, type JobMode, type MotionVersion } from "./types";
 import { createClientRequestId } from "./utils/create-client-request-id";
 import { AI_WORKFLOW_API_KEY_STORAGE, AI_WORKFLOW_FRAME_RATE_STORAGE, AI_WORKFLOW_FRAMES_STORAGE, AI_WORKFLOW_HEIGHT_STORAGE, AI_WORKFLOW_ID_STORAGE, AI_WORKFLOW_NEGATIVE_PROMPT_STORAGE, AI_WORKFLOW_PROMPT_STORAGE, AI_WORKFLOW_WIDTH_STORAGE, SEEDANCE_API_KEY_STORAGE, SEEDANCE_MODEL_STORAGE } from "./utils/ai-workflow-api-key";
 import { exportProjectJson } from "./utils/export-project-json";
@@ -14,9 +14,25 @@ type ReferenceId = "paper" | "orb" | "ramp";
 type SubjectType = "camera" | "object" | "character";
 type HandSide = "left" | "right";
 type HandTrackingMode = HandSide | "both";
+type MotionControlTarget = "object" | "camera";
 type GestureTracks = Partial<Record<HandSide, GesturePoint[][]>>;
 type TrackedHand = { side: HandSide; landmarks: HandLandmark[] };
 type SelectedPath = { side: HandSide; index: number } | null;
+type CameraGestureAnchor =
+  | {
+    kind: "single";
+    side: HandSide;
+    center: { x: number; y: number };
+    initial: CameraMotionData;
+  }
+  | {
+    kind: "dual";
+    center: { x: number; y: number };
+    distance: number;
+    angle: number;
+    initial: CameraMotionData;
+  }
+  | null;
 type ReferenceCropDraft = {
   file: File;
   url: string;
@@ -66,7 +82,17 @@ const DEFAULT_WORKFLOW_WIDTH = 896;
 const DEFAULT_WORKFLOW_HEIGHT = 504;
 const DEFAULT_WORKFLOW_FRAMES = 81;
 const DEFAULT_WORKFLOW_FRAME_RATE = 16;
-const DEFAULT_RUNNINGHUB_WORKFLOW_ID = "2072960520847712257";
+const DEFAULT_RUNNINGHUB_WORKFLOW_ID = "2081628606010322945";
+const LEGACY_RUNNINGHUB_WORKFLOW_ID = "2072960520847712257";
+const DEFAULT_CAMERA_MOTION: CameraMotionData = {
+  enabled: false,
+  panX: 0,
+  panY: 0,
+  zoom: 1,
+  roll: 0,
+  strength: 1,
+  easing: 3,
+};
 const DEFAULT_SEEDANCE_MODEL = "doubao-seedance-2-0-260128";
 const SEEDANCE_MIN_REFERENCE_PIXELS = 409600;
 const SEEDANCE_MODELS = [
@@ -90,6 +116,17 @@ function readStoredNumber(key: string, fallback: number) {
 function clampWholeNumber(value: number, fallback: number, min: number, max: number) {
   if (!Number.isFinite(value)) return fallback;
   return Math.max(min, Math.min(max, Math.round(value)));
+}
+
+function clampNumber(value: number, min: number, max: number) {
+  return Math.max(min, Math.min(max, value));
+}
+
+function normalizeAngleDelta(value: number) {
+  let next = value;
+  while (next > 180) next -= 360;
+  while (next < -180) next += 360;
+  return next;
 }
 
 function heightForPresetWidth(width: number) {
@@ -424,6 +461,7 @@ function MotionStage({
   trackedHands = [],
   selectedPath,
   onSelectPath,
+  cameraMotion,
   pending = false,
 }: {
   referencePreviewUrl?: string;
@@ -442,6 +480,7 @@ function MotionStage({
   trackedHands?: TrackedHand[];
   selectedPath?: SelectedPath;
   onSelectPath?: (path: SelectedPath) => void;
+  cameraMotion?: CameraMotionData;
   pending?: boolean;
 }) {
   const videoRef = useRef<HTMLVideoElement>(null);
@@ -495,7 +534,14 @@ function MotionStage({
       />)}
       {!showGeneratedOutput && pending && <div className="motion-pending-screen" />}
       {!showGeneratedOutput && <>
-        {!pending && hasReferenceImage && <img className="stage-reference-image" src={referencePreviewUrl} alt="Uploaded reference" />}
+        {!pending && hasReferenceImage && <img
+          className="stage-reference-image"
+          src={referencePreviewUrl}
+          alt="Uploaded reference"
+          style={cameraMotion?.enabled ? {
+            transform: `translate(${cameraMotion.panX / DEFAULT_WORKFLOW_WIDTH * 100}%, ${cameraMotion.panY / DEFAULT_WORKFLOW_HEIGHT * 100}%) rotate(${cameraMotion.roll}deg) scale(${cameraMotion.zoom})`,
+          } : undefined}
+        />}
       </>}
       {(showPath || trackedHands.length > 0) && <svg className={`motion-path ${mode === "motion" ? "mapped" : ""}`} viewBox={`0 0 ${STAGE_VIEWBOX_WIDTH} ${STAGE_VIEWBOX_HEIGHT}`} aria-hidden="true">
         {trackedHands.map((hand) => <g key={hand.side} className={`stage-hand-skeleton ${hand.side}-hand-skeleton`}>
@@ -691,13 +737,19 @@ function TopBar({ page, segment, projectName, participant, navigate, onExport }:
 
 function LiveCameraOverlay({
   trackingMode,
+  controlTarget,
   gestureTracks,
+  cameraMotion,
   onGestureTracksChange,
+  onCameraMotionChange,
   onTrackedHandsChange,
 }: {
   trackingMode: HandTrackingMode;
+  controlTarget: MotionControlTarget;
   gestureTracks: GestureTracks;
+  cameraMotion: CameraMotionData;
   onGestureTracksChange: (tracks: GestureTracks) => void;
+  onCameraMotionChange: (motion: CameraMotionData) => void;
   onTrackedHandsChange: (hands: TrackedHand[]) => void;
 }) {
   const videoRef = useRef<HTMLVideoElement>(null);
@@ -707,6 +759,9 @@ function LiveCameraOverlay({
   const tracksRef = useRef<GestureTracks>({});
   const recordingStartedAtRef = useRef<number | null>(null);
   const trackingModeRef = useRef(trackingMode);
+  const controlTargetRef = useRef(controlTarget);
+  const cameraMotionRef = useRef(cameraMotion);
+  const cameraGestureAnchorRef = useRef<CameraGestureAnchor>(null);
   const pinchStatesRef = useRef<Record<HandSide, { pinching: boolean; pinchFrames: number; releaseFrames: number; startedAt: number }>>({
     left: { pinching: false, pinchFrames: 0, releaseFrames: 0, startedAt: 0 },
     right: { pinching: false, pinchFrames: 0, releaseFrames: 0, startedAt: 0 },
@@ -723,11 +778,23 @@ function LiveCameraOverlay({
   }, [onTrackedHandsChange, stopTracking]);
   useEffect(() => {
     trackingModeRef.current = trackingMode;
+    cameraGestureAnchorRef.current = null;
     pinchStatesRef.current = {
       left: { pinching: false, pinchFrames: 0, releaseFrames: 0, startedAt: 0 },
       right: { pinching: false, pinchFrames: 0, releaseFrames: 0, startedAt: 0 },
     };
   }, [trackingMode]);
+  useEffect(() => {
+    controlTargetRef.current = controlTarget;
+    cameraGestureAnchorRef.current = null;
+    pinchStatesRef.current = {
+      left: { pinching: false, pinchFrames: 0, releaseFrames: 0, startedAt: 0 },
+      right: { pinching: false, pinchFrames: 0, releaseFrames: 0, startedAt: 0 },
+    };
+  }, [controlTarget]);
+  useEffect(() => {
+    cameraMotionRef.current = cameraMotion;
+  }, [cameraMotion]);
   useEffect(() => {
     tracksRef.current = cloneGestureTracks(gestureTracks);
     const hasAnyTrack = Boolean(gestureTracks.left?.some((track) => track.length) || gestureTracks.right?.some((track) => track.length));
@@ -787,6 +854,7 @@ function LiveCameraOverlay({
         drawHandSkeleton(context, trackedHands.map((hand) => hand.landmarks), canvas.width, canvas.height);
         onTrackedHandsChange(trackedHands);
         let tracksChanged = false;
+        const activePinches: Array<{ side: HandSide; point: { x: number; y: number } }> = [];
         const seenHands = new Set<HandSide>();
         trackedHands.forEach(({ side, landmarks: hand }) => {
           seenHands.add(side);
@@ -796,7 +864,8 @@ function LiveCameraOverlay({
             const pinchDistance = Math.hypot(indexTip.x - thumbTip.x, indexTip.y - thumbTip.y);
             const isPinching = pinchDistance < 0.065;
             const pinchState = pinchStatesRef.current[side];
-            if (isPinching && recordingStartedAtRef.current === null) recordingStartedAtRef.current = performance.now();
+            const wasPinching = pinchState.pinching;
+            if (isPinching && controlTargetRef.current === "object" && recordingStartedAtRef.current === null) recordingStartedAtRef.current = performance.now();
             const nextPoint: GesturePoint = {
               x: Math.min(1, Math.max(0, 1 - indexTip.x)),
               y: Math.min(1, Math.max(0, indexTip.y)),
@@ -808,9 +877,15 @@ function LiveCameraOverlay({
               pinchState.releaseFrames = 0;
               if (!pinchState.pinching && pinchState.pinchFrames >= 2) {
                 pinchState.pinching = true;
+              }
+              const justStarted = !wasPinching && pinchState.pinching;
+              if (pinchState.pinching) {
+                activePinches.push({ side, point: { x: nextPoint.x, y: nextPoint.y } });
+              }
+              if (controlTargetRef.current === "object" && justStarted) {
                 tracksRef.current = { ...tracksRef.current, [side]: [...(tracksRef.current[side] ?? []), [nextPoint]] };
                 tracksChanged = true;
-              } else if (pinchState.pinching) {
+              } else if (controlTargetRef.current === "object" && pinchState.pinching) {
                 const currentSegments = tracksRef.current[side] ?? [];
                 const currentTrack = currentSegments[currentSegments.length - 1] ?? [];
                 const previous = currentTrack[currentTrack.length - 1];
@@ -838,6 +913,71 @@ function LiveCameraOverlay({
           pinchState.releaseFrames += 1;
           if (pinchState.releaseFrames >= 2) pinchState.pinching = false;
         });
+        if (controlTargetRef.current === "camera") {
+          const commitCameraMotion = (next: CameraMotionData) => {
+            const current = cameraMotionRef.current;
+            const unchanged = current.enabled === next.enabled
+              && current.panX === next.panX
+              && current.panY === next.panY
+              && current.zoom === next.zoom
+              && current.roll === next.roll
+              && current.strength === next.strength
+              && current.easing === next.easing;
+            if (unchanged) return;
+            cameraMotionRef.current = next;
+            onCameraMotionChange(next);
+          };
+          if (activePinches.length >= 2) {
+            const [first, second] = activePinches;
+            const center = {
+              x: (first.point.x + second.point.x) / 2,
+              y: (first.point.y + second.point.y) / 2,
+            };
+            const distance = Math.max(0.001, Math.hypot(second.point.x - first.point.x, second.point.y - first.point.y));
+            const angle = Math.atan2(second.point.y - first.point.y, second.point.x - first.point.x) * 180 / Math.PI;
+            const anchor = cameraGestureAnchorRef.current;
+            if (!anchor || anchor.kind !== "dual") {
+              cameraGestureAnchorRef.current = {
+                kind: "dual",
+                center,
+                distance,
+                angle,
+                initial: { ...cameraMotionRef.current },
+              };
+            } else {
+              commitCameraMotion({
+                ...anchor.initial,
+                enabled: true,
+                panX: Math.round(clampNumber(anchor.initial.panX + (center.x - anchor.center.x) * 160, -80, 80)),
+                panY: Math.round(clampNumber(anchor.initial.panY + (center.y - anchor.center.y) * 160, -80, 80)),
+                zoom: Number(clampNumber(anchor.initial.zoom * distance / anchor.distance, 0.9, 1.15).toFixed(2)),
+                roll: Number(clampNumber(anchor.initial.roll + normalizeAngleDelta(angle - anchor.angle), -8, 8).toFixed(1)),
+              });
+            }
+          } else if (activePinches.length === 1) {
+            const pinch = activePinches[0];
+            const anchor = cameraGestureAnchorRef.current;
+            if (!anchor || anchor.kind !== "single" || anchor.side !== pinch.side) {
+              cameraGestureAnchorRef.current = {
+                kind: "single",
+                side: pinch.side,
+                center: pinch.point,
+                initial: { ...cameraMotionRef.current },
+              };
+            } else {
+              commitCameraMotion({
+                ...anchor.initial,
+                enabled: true,
+                panX: Math.round(clampNumber(anchor.initial.panX + (pinch.point.x - anchor.center.x) * 160, -80, 80)),
+                panY: Math.round(clampNumber(anchor.initial.panY + (pinch.point.y - anchor.center.y) * 160, -80, 80)),
+              });
+            }
+          } else {
+            cameraGestureAnchorRef.current = null;
+          }
+        } else {
+          cameraGestureAnchorRef.current = null;
+        }
         if (tracksChanged) {
           onGestureTracksChange({ ...tracksRef.current });
         }
@@ -852,30 +992,95 @@ function LiveCameraOverlay({
       <video ref={videoRef} muted autoPlay playsInline />
       <canvas ref={canvasRef} className="hand-tracking-canvas" width="320" height="240" />
       {cameraState !== "active" && <div className="camera-placeholder"><div className="camera-symbol"><Icon name="camera" /></div><button onClick={enableCamera} disabled={cameraState === "requesting"}>{cameraState === "requesting" ? "Requesting…" : cameraState === "denied" ? "Retry Camera" : "Enable Camera"}</button>{cameraState === "denied" && <small>Camera access is required for motion input.</small>}</div>}
-      {cameraState === "active" ? <button className="camera-off-chip" type="button" onClick={disableCamera} aria-label="Turn off camera">×</button> : <span className="joint-chip">✦ Left hand</span>}
+      {cameraState === "active" ? <button className="camera-off-chip" type="button" onClick={disableCamera} aria-label="Turn off camera">×</button> : <span className="joint-chip">{controlTarget === "camera" ? "✦ Camera" : `✦ ${trackingMode === "both" ? "Both hands" : `${trackingMode[0].toUpperCase()}${trackingMode.slice(1)} hand`}`}</span>}
     </div>
   </aside>;
 }
 
-function TrajectoryPreview({ gestureTracks }: { gestureTracks: GestureTracks }) {
+function TrajectoryPreview({
+  controlTarget,
+  gestureTracks,
+  cameraMotion,
+}: {
+  controlTarget: MotionControlTarget;
+  gestureTracks: GestureTracks;
+  cameraMotion: CameraMotionData;
+}) {
   const hasLivePath = Boolean(gestureTracks.left?.some((track) => track.length) || gestureTracks.right?.some((track) => track.length));
   return <aside className="trajectory-preview">
-    <div className="trajectory-title"><strong>TRAJECTORY PREVIEW</strong><span>{hasLivePath ? "LIVE" : "READY"}</span></div>
-    <div className="trajectory-canvas">
-      <svg viewBox="0 0 180 120" aria-label="Input and mapped motion trajectory">
-        <path className="trajectory-grid" d="M20 15V105M60 15V105M100 15V105M140 15V105M20 25H160M20 65H160M20 105H160" />
-        {gestureTracks.left?.map((track, index) => {
-          const path = gesturePointsToPath(track, 180, 120);
-          return path ? <path key={`left-${index}`} className="trajectory-left" d={path} /> : null;
-        })}
-        {gestureTracks.right?.map((track, index) => {
-          const path = gesturePointsToPath(track, 180, 120);
-          return path ? <path key={`right-${index}`} className="trajectory-right" d={path} /> : null;
-        })}
-      </svg>
-      <div className="trajectory-legend"><span>Left</span><span>Right</span></div>
-    </div>
+    <div className="trajectory-title"><strong>{controlTarget === "camera" ? "CAMERA PREVIEW" : "TRAJECTORY PREVIEW"}</strong><span>{controlTarget === "camera" ? cameraMotion.enabled ? "LIVE" : "READY" : hasLivePath ? "LIVE" : "READY"}</span></div>
+    {controlTarget === "camera" ? <div className="camera-motion-preview">
+      <div
+        className="camera-motion-frame"
+        style={{
+          transform: `translate(${cameraMotion.panX * 0.22}px, ${cameraMotion.panY * 0.22}px) rotate(${cameraMotion.roll}deg) scale(${cameraMotion.zoom})`,
+        }}
+      >
+        <span />
+      </div>
+      <small>{cameraMotion.panX > 0 ? "+" : ""}{cameraMotion.panX}px · {cameraMotion.panY > 0 ? "+" : ""}{cameraMotion.panY}px · {cameraMotion.zoom.toFixed(2)}× · {cameraMotion.roll > 0 ? "+" : ""}{cameraMotion.roll.toFixed(1)}°</small>
+    </div> : <div className="trajectory-canvas">
+        <svg viewBox="0 0 180 120" aria-label="Input and mapped motion trajectory">
+          <path className="trajectory-grid" d="M20 15V105M60 15V105M100 15V105M140 15V105M20 25H160M20 65H160M20 105H160" />
+          {gestureTracks.left?.map((track, index) => {
+            const path = gesturePointsToPath(track, 180, 120);
+            return path ? <path key={`left-${index}`} className="trajectory-left" d={path} /> : null;
+          })}
+          {gestureTracks.right?.map((track, index) => {
+            const path = gesturePointsToPath(track, 180, 120);
+            return path ? <path key={`right-${index}`} className="trajectory-right" d={path} /> : null;
+          })}
+        </svg>
+        <div className="trajectory-legend"><span>Left</span><span>Right</span></div>
+      </div>}
   </aside>;
+}
+
+function CameraMotionControls({
+  value,
+  onChange,
+}: {
+  value: CameraMotionData;
+  onChange: (value: CameraMotionData) => void;
+}) {
+  const update = (patch: Partial<CameraMotionData>) => onChange({ ...value, enabled: true, ...patch });
+  const controls: Array<{ key: "panX" | "panY" | "zoom" | "roll" | "strength"; label: string; min: number; max: number; step: number; suffix: string }> = [
+    { key: "panX", label: "Horizontal", min: -80, max: 80, step: 1, suffix: "px" },
+    { key: "panY", label: "Vertical", min: -80, max: 80, step: 1, suffix: "px" },
+    { key: "zoom", label: "Zoom", min: 0.9, max: 1.15, step: 0.01, suffix: "×" },
+    { key: "roll", label: "Roll", min: -8, max: 8, step: 0.5, suffix: "°" },
+    { key: "strength", label: "Strength", min: 0, max: 1, step: 0.05, suffix: "" },
+  ];
+  return <div className="camera-motion-controls">
+    <div className="camera-control-heading">
+      <label><input type="checkbox" checked={value.enabled} onChange={(event) => onChange({ ...value, enabled: event.target.checked })} /> Apply camera motion</label>
+      <button type="button" onClick={() => onChange({ ...DEFAULT_CAMERA_MOTION })}>Reset</button>
+    </div>
+    {controls.map((control) => <label className="camera-control-row" key={control.key}>
+      <span>{control.label}</span>
+      <input
+        aria-label={`Camera ${control.label}`}
+        type="range"
+        min={control.min}
+        max={control.max}
+        step={control.step}
+        value={value[control.key]}
+        onChange={(event) => update({ [control.key]: Number(event.target.value) })}
+      />
+      <output>{control.key === "zoom" || control.key === "roll" || control.key === "strength" ? value[control.key].toFixed(control.key === "zoom" ? 2 : 1) : value[control.key]}{control.suffix}</output>
+    </label>)}
+    <label className="camera-easing-row">
+      <span>Easing</span>
+      <select aria-label="Camera easing" value={value.easing} onChange={(event) => update({ easing: Number(event.target.value) as CameraMotionData["easing"] })}>
+        <option value={0}>Linear</option>
+        <option value={1}>Ease in</option>
+        <option value={2}>Ease out</option>
+        <option value={3}>Smooth</option>
+        <option value={4}>Sine</option>
+      </select>
+    </label>
+    <p className="camera-gesture-hint">Pinch with one hand to move. Pinch with both hands, then spread or rotate to zoom and roll.</p>
+  </div>;
 }
 
 function ReferencePathPreview({
@@ -1222,7 +1427,12 @@ function App() {
   const [seedanceApiKey, setSeedanceApiKey] = useState(() => localStorage.getItem(SEEDANCE_API_KEY_STORAGE) ?? "");
   const [seedanceModel, setSeedanceModel] = useState(() => localStorage.getItem(SEEDANCE_MODEL_STORAGE) ?? DEFAULT_SEEDANCE_MODEL);
   const [aiWorkflowApiKey, setAiWorkflowApiKey] = useState(() => localStorage.getItem(AI_WORKFLOW_API_KEY_STORAGE) ?? "");
-  const [aiWorkflowId, setAiWorkflowId] = useState(() => localStorage.getItem(AI_WORKFLOW_ID_STORAGE) ?? DEFAULT_RUNNINGHUB_WORKFLOW_ID);
+  const [aiWorkflowId, setAiWorkflowId] = useState(() => {
+    const storedWorkflowId = localStorage.getItem(AI_WORKFLOW_ID_STORAGE);
+    return !storedWorkflowId || storedWorkflowId === LEGACY_RUNNINGHUB_WORKFLOW_ID
+      ? DEFAULT_RUNNINGHUB_WORKFLOW_ID
+      : storedWorkflowId;
+  });
   const [aiWorkflowPrompt, setAiWorkflowPrompt] = useState(() => localStorage.getItem(AI_WORKFLOW_PROMPT_STORAGE) ?? "");
   const [aiWorkflowNegativePrompt, setAiWorkflowNegativePrompt] = useState(() => localStorage.getItem(AI_WORKFLOW_NEGATIVE_PROMPT_STORAGE) ?? DEFAULT_NEGATIVE_PROMPT);
   const [workflowWidth, setWorkflowWidth] = useState(() => readStoredNumber(AI_WORKFLOW_WIDTH_STORAGE, DEFAULT_WORKFLOW_WIDTH));
@@ -1245,8 +1455,10 @@ function App() {
   const [textReferenceVersionId, setTextReferenceVersionId] = useState("");
   const [targetId, setTargetId] = useState("paper");
   const [trackingMode, setTrackingMode] = useState<HandTrackingMode>("left");
+  const [motionControlTarget, setMotionControlTarget] = useState<MotionControlTarget>("object");
   const [motionProperty, setMotionProperty] = useState("position");
   const [drawnGestureTracks, setDrawnGestureTracks] = useState<GestureTracks>({});
+  const [cameraMotion, setCameraMotion] = useState<CameraMotionData>({ ...DEFAULT_CAMERA_MOTION });
   const [trackedHands, setTrackedHands] = useState<TrackedHand[]>([]);
   const [selectedPath, setSelectedPath] = useState<SelectedPath>(null);
   const [archivedVersions, setArchivedVersions] = useState<MotionVersion[]>([]);
@@ -1343,13 +1555,13 @@ function App() {
     const draftDurationMs = Math.round((segment?.duration ?? TOTAL_DURATION) * 1000);
     const leftTracks = (drawnGestureTracks.left ?? []).filter((track) => track.length >= 2);
     const rightTracks = (drawnGestureTracks.right ?? []).filter((track) => track.length >= 2);
-    const draft: GestureData = { durationMs: draftDurationMs };
+    const draft: GestureData = { durationMs: draftDurationMs, cameraMotion: { ...cameraMotion } };
     if (leftTracks.length) draft.leftHand = { pathPoints: leftTracks[leftTracks.length - 1], pathSegments: leftTracks, speedProfile: [smoothing / 100, sensitivity / 100, 0.6] };
     if (rightTracks.length) draft.rightHand = { pathPoints: rightTracks[rightTracks.length - 1], pathSegments: rightTracks, speedProfile: [smoothing / 100, sensitivity / 100, 0.6] };
     const endTimes = [...leftTracks, ...rightTracks].map((track) => track[track.length - 1]?.t).filter((value): value is number => typeof value === "number");
     if (endTimes.length) draft.durationMs = Math.max(1, draftDurationMs, ...endTimes);
     return draft;
-  }, [drawnGestureTracks, segment?.duration, sensitivity, smoothing]);
+  }, [cameraMotion, drawnGestureTracks, segment?.duration, sensitivity, smoothing]);
 
   const submitGeneration = async (mode: JobMode) => {
     if (!session) return;
@@ -1360,7 +1572,7 @@ function App() {
     if ((mode === "initial" || mode === "text_edit") && !seedanceApiKey.trim()) { setToast("Add Doubao Seedance API key in Setting first."); return; }
     if (mode === "text_edit" && !textReferenceVersion) { setToast("Choose a compatible reference video first."); setTextVersionPickerOpen(true); return; }
     if (mode === "motion_edit" && !motionReferenceFile && !motionReferenceAssetId) { setToast("Choose a version frame first."); setMotionFramePickerOpen(true); return; }
-    if (mode === "motion_edit" && !gestureDraft.leftHand && !gestureDraft.rightHand) { setToast("Pinch and draw a trajectory first."); return; }
+    if (mode === "motion_edit" && !gestureDraft.leftHand && !gestureDraft.rightHand && !gestureDraft.cameraMotion?.enabled) { setToast("Draw an object path or add camera motion first."); return; }
     if (mode === "motion_edit" && !aiWorkflowApiKey.trim()) { setToast("Add RunningHub API key in Setting first."); return; }
     const runningHubWorkflowId = normalizeRunningHubWorkflowId(aiWorkflowId) || DEFAULT_RUNNINGHUB_WORKFLOW_ID;
     setJobError(null); setLastMode(mode); setSubmitting(true);
@@ -1386,7 +1598,7 @@ function App() {
         referenceAssetId: assetId,
         baseVersionId: mode === "initial" ? null : mode === "motion_edit" ? motionReferenceSourceVersionId || activeVersion || null : textBaseVersionId ?? null,
         gesture: mode === "motion_edit" ? gestureDraft : undefined,
-        target: mode === "motion_edit" ? `${trackingMode}:index_tip:${selectedTarget.id}:${motionProperty}` : mode === "text_edit" ? selectedTarget.id : undefined,
+        target: mode === "motion_edit" ? `${motionControlTarget}:${trackingMode}:index_tip:${selectedTarget.id}:${motionProperty}` : mode === "text_edit" ? selectedTarget.id : undefined,
         settings: {
           seed: Math.floor(Math.random() * 2_147_483_647),
           steps: 20,
@@ -1705,15 +1917,78 @@ function App() {
       </div>}
 
       {page === "motion" && <div className="edit-workspace motion-workspace page-workspace">
-        <section ref={motionPreviewRef} className="panel focused-preview motion-focused"><div className="panel-title-row"><h2>MOTION PREVIEW</h2><div className="preview-toolbar"><button onClick={() => setMotionFramePickerOpen(true)}>Choose Frame</button><button className={showPath ? "active" : ""} onClick={() => setShowPath(!showPath)}>{showPath ? "Hide Path" : "Show Path"}</button></div></div><div className="motion-stage-wrap"><MotionStage referencePreviewUrl={motionReferenceInputUrl || undefined} mode="motion" playing={playing} currentTime={time} segment={segment} onTimeChange={setTime} onDurationChange={handleMediaDurationChange} onPlayingChange={setPlaying} fitView={false} showPath={showPath} previewUrl={motionGeneratedOutput ? motionResultVersion?.outputUrl : undefined} previewType={motionResultVersion?.outputType} gestureTracks={drawnGestureTracks} trackedHands={trackedHands} selectedPath={selectedPath} onSelectPath={setSelectedPath} pending={!motionGeneratedOutput && !motionReferenceInputUrl} /></div>{motionGeneratedOutput && <PlaybackControls time={time} setTime={setTime} playing={playing} setPlaying={setPlaying} duration={mediaDuration} segment={segment} onFullscreen={() => toggleFullscreen(motionPreviewRef.current)} />}<div className="path-actions"><button onClick={deleteSelectedPath} disabled={!selectedPath}>Delete Path</button></div>{renderStatus()}</section>
+        <section ref={motionPreviewRef} className="panel focused-preview motion-focused">
+          <div className="panel-title-row">
+            <h2>MOTION PREVIEW</h2>
+            <div className="preview-toolbar">
+              <button onClick={() => setMotionFramePickerOpen(true)}>Choose Frame</button>
+              <button className={showPath ? "active" : ""} onClick={() => setShowPath(!showPath)}>{showPath ? "Hide Path" : "Show Path"}</button>
+            </div>
+          </div>
+          <div className="motion-stage-wrap">
+            <MotionStage
+              referencePreviewUrl={motionReferenceInputUrl || undefined}
+              mode="motion"
+              playing={playing}
+              currentTime={time}
+              segment={segment}
+              onTimeChange={setTime}
+              onDurationChange={handleMediaDurationChange}
+              onPlayingChange={setPlaying}
+              fitView={false}
+              showPath={showPath}
+              previewUrl={motionGeneratedOutput ? motionResultVersion?.outputUrl : undefined}
+              previewType={motionResultVersion?.outputType}
+              gestureTracks={drawnGestureTracks}
+              trackedHands={trackedHands}
+              selectedPath={selectedPath}
+              onSelectPath={setSelectedPath}
+              cameraMotion={cameraMotion}
+              pending={!motionGeneratedOutput && !motionReferenceInputUrl}
+            />
+          </div>
+          {motionGeneratedOutput && <PlaybackControls time={time} setTime={setTime} playing={playing} setPlaying={setPlaying} duration={mediaDuration} segment={segment} onFullscreen={() => toggleFullscreen(motionPreviewRef.current)} />}
+          <div className="path-actions"><button onClick={deleteSelectedPath} disabled={!selectedPath}>Delete Path</button></div>
+          {renderStatus()}
+        </section>
         <aside className="panel mapping-inspector">
-          <section><h2><span>1</span> CONTROL HAND</h2><div className="hand-mode-grid">{([
-            ["left", "Left Hand"],
-            ["right", "Right Hand"],
-            ["both", "Both Hands"],
-          ] as Array<[HandTrackingMode, string]>).map(([mode, label]) => <button key={mode} className={trackingMode === mode ? "active" : ""} onClick={() => setTrackingMode(mode)}>{label}</button>)}</div></section>
-          <section className="capture-preview-panel"><h2><span>2</span> LIVE INPUT</h2><div className="capture-preview-grid"><LiveCameraOverlay trackingMode={trackingMode} gestureTracks={drawnGestureTracks} onGestureTracksChange={setDrawnGestureTracks} onTrackedHandsChange={setTrackedHands} /><TrajectoryPreview gestureTracks={drawnGestureTracks} /></div></section>
-          <section><h2><span>3</span> MOTION PROPERTY</h2><select aria-label="Motion property" value={motionProperty} onChange={(event) => setMotionProperty(event.target.value)}>{propertyOptions[selectedTarget.type].map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}</select></section>
+          <section className="control-mode-section">
+            <h2><span>1</span> CONTROL MODE</h2>
+            <div className="motion-control-grid">
+              <button className={motionControlTarget === "object" ? "active" : ""} onClick={() => setMotionControlTarget("object")}>Object Motion</button>
+              <button className={motionControlTarget === "camera" ? "active" : ""} onClick={() => {
+                setMotionControlTarget("camera");
+                setTrackingMode("both");
+              }}>Camera Motion</button>
+            </div>
+            <div className="hand-mode-grid">{([
+              ["left", "Left Hand"],
+              ["right", "Right Hand"],
+              ["both", "Both Hands"],
+            ] as Array<[HandTrackingMode, string]>).map(([mode, label]) => <button key={mode} className={trackingMode === mode ? "active" : ""} onClick={() => setTrackingMode(mode)}>{label}</button>)}</div>
+          </section>
+          <section className="capture-preview-panel">
+            <h2><span>2</span> LIVE INPUT</h2>
+            <div className="capture-preview-grid">
+              <LiveCameraOverlay
+                trackingMode={trackingMode}
+                controlTarget={motionControlTarget}
+                gestureTracks={drawnGestureTracks}
+                cameraMotion={cameraMotion}
+                onGestureTracksChange={setDrawnGestureTracks}
+                onCameraMotionChange={setCameraMotion}
+                onTrackedHandsChange={setTrackedHands}
+              />
+              <TrajectoryPreview controlTarget={motionControlTarget} gestureTracks={drawnGestureTracks} cameraMotion={cameraMotion} />
+            </div>
+          </section>
+          {motionControlTarget === "object" ? <section>
+            <h2><span>3</span> MOTION PROPERTY</h2>
+            <select aria-label="Motion property" value={motionProperty} onChange={(event) => setMotionProperty(event.target.value)}>{propertyOptions[selectedTarget.type].map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}</select>
+          </section> : <section>
+            <h2><span>3</span> CAMERA TRANSFORM</h2>
+            <CameraMotionControls value={cameraMotion} onChange={setCameraMotion} />
+          </section>}
           <ReferencePathPreview referencePreviewUrl={motionReferenceInputUrl} gestureTracks={drawnGestureTracks} motionMapUrl={motionGeneratedOutput ? motionResultVersion?.motionMapUrl ?? undefined : undefined} />
           <div className="capture-actions"><button className="primary wide" disabled={actualBusy || !motionReferencePreviewUrl} onClick={() => void submitGeneration("motion_edit")}>{actualBusy ? "Generating…" : "Generate"}</button></div>
         </aside>

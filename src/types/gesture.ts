@@ -13,8 +13,21 @@ export interface HandGesture {
   speedProfile?: number[];
 }
 
+export type CameraEasing = 0 | 1 | 2 | 3 | 4;
+
+export interface CameraMotionData {
+  enabled: boolean;
+  panX: number;
+  panY: number;
+  zoom: number;
+  roll: number;
+  strength: number;
+  easing: CameraEasing;
+}
+
 export interface GestureData {
   leftHand?: HandGesture;
   rightHand?: HandGesture;
+  cameraMotion?: CameraMotionData;
   durationMs?: number;
 }

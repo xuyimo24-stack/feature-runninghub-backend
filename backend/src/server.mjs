@@ -38,6 +38,7 @@ const seedanceModels = new Set([
   "doubao-seedance-2-0-260128",
   "doubao-seedance-2-0-mini-260615",
 ]);
+const cameraControlWorkflowId = "2081628606010322945";
 
 const sessions = new Map();
 const assets = new Map();
@@ -451,7 +452,13 @@ function gestureToWanMoveSpline(gesture, settings) {
   const targetHeight = settings.height;
   const frameCount = settings.frames;
   const tracks = extractGestureTracks(gesture);
-  if (!tracks.length) throw new Error("缺少手势轨迹。");
+  if (!tracks.length && !gesture?.cameraMotion?.enabled) throw new Error("缺少手势轨迹。");
+  if (!tracks.length) {
+    return {
+      coordinates: "[]",
+      pointsStore: "[]",
+    };
+  }
   const durationMs = Math.max(1, Number(gesture?.durationMs || 0), ...tracks.map((track) => Number(track.points.at(-1)?.t || 0)));
   const colors = { left: "#7258d6", right: "#f0b83f" };
   const names = { left: "Left hand track", right: "Right hand track" };
@@ -480,6 +487,25 @@ function gestureToWanMoveSpline(gesture, settings) {
   return {
     coordinates: JSON.stringify(coordinates),
     pointsStore: JSON.stringify(pointsStore),
+  };
+}
+
+function normalizeCameraMotion(gesture) {
+  const source = gesture?.cameraMotion;
+  if (!source) return null;
+  const number = (value, fallback, min, max) => {
+    const next = Number(value);
+    if (!Number.isFinite(next)) return fallback;
+    return Math.max(min, Math.min(max, next));
+  };
+  return {
+    enabled: Boolean(source.enabled),
+    panX: Math.round(number(source.panX, 0, -80, 80)),
+    panY: Math.round(number(source.panY, 0, -80, 80)),
+    zoom: Number(number(source.zoom, 1, 0.9, 1.15).toFixed(2)),
+    roll: Number(number(source.roll, 0, -8, 8).toFixed(1)),
+    strength: Number(number(source.strength, 0.5, 0, 1).toFixed(2)),
+    easing: Math.round(number(source.easing, 3, 0, 4)),
   };
 }
 
@@ -749,8 +775,18 @@ async function runRunningHub(input, apiKey, job) {
   if (!/^\d{10,}$/.test(settings.workflowId)) throw new Error("RunningHub Workflow ID 格式不正确，请在 Setting 中填写正确的数字 ID。");
   const uploadedImage = await uploadRunningHubImage(asset, apiKey);
   const spline = gestureToWanMoveSpline(input.gesture, settings);
+  const cameraMotion = normalizeCameraMotion(input.gesture);
   const prompt = [input.brief, input.instruction].filter(Boolean).join("\n");
   const negativePrompt = String(input.negativePrompt || "").trim();
+  const cameraNodeInfoList = settings.workflowId === cameraControlWorkflowId && cameraMotion ? [
+    { nodeId: "139", fieldName: "boolean", fieldValue: cameraMotion.enabled },
+    { nodeId: "152", fieldName: "float", fieldValue: cameraMotion.panX },
+    { nodeId: "153", fieldName: "float", fieldValue: cameraMotion.panY },
+    { nodeId: "154", fieldName: "float", fieldValue: cameraMotion.zoom },
+    { nodeId: "155", fieldName: "float", fieldValue: cameraMotion.roll },
+    { nodeId: "156", fieldName: "float", fieldValue: cameraMotion.strength },
+    { nodeId: "145", fieldName: "num", fieldValue: cameraMotion.easing },
+  ] : [];
   const nodeInfoList = [
     { nodeId: "58", fieldName: "image", fieldValue: uploadedImage },
     { nodeId: "68", fieldName: "width", fieldValue: settings.width },
@@ -767,6 +803,7 @@ async function runRunningHub(input, apiKey, job) {
     { nodeId: "30", fieldName: "frame_rate", fieldValue: settings.frameRate },
     { nodeId: "90", fieldName: "frame_rate", fieldValue: settings.frameRate },
     { nodeId: "92", fieldName: "frame_rate", fieldValue: settings.frameRate },
+    ...cameraNodeInfoList,
   ];
   const stableNodeInfoList = [
     { nodeId: "58", fieldName: "image", fieldValue: uploadedImage },
@@ -826,7 +863,11 @@ async function runRunningHub(input, apiKey, job) {
   try {
     return await runWorkflow(settings.workflowId, primaryNodeInfoList);
   } catch (error) {
-    if (settings.workflowId === defaultWorkflowId || !isRunningHubWorkflowFailure(error)) throw error;
+    if (
+      settings.workflowId === cameraControlWorkflowId
+      || settings.workflowId === defaultWorkflowId
+      || !isRunningHubWorkflowFailure(error)
+    ) throw error;
     return runWorkflow(defaultWorkflowId, stableNodeInfoList);
   }
 }
