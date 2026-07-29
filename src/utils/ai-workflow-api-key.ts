@@ -8,6 +8,9 @@ export const AI_WORKFLOW_WIDTH_STORAGE = "motionlab-ai-workflow-width";
 export const AI_WORKFLOW_HEIGHT_STORAGE = "motionlab-ai-workflow-height";
 export const AI_WORKFLOW_FRAMES_STORAGE = "motionlab-ai-workflow-frames";
 export const AI_WORKFLOW_FRAME_RATE_STORAGE = "motionlab-ai-workflow-frame-rate";
+export const GESTURE_SEMANTIC_OPEN_PALM_PROMPT_STORAGE = "motionlab-gesture-semantic-open-palm-prompt";
+export const GESTURE_SEMANTIC_PINCH_PROMPT_STORAGE = "motionlab-gesture-semantic-pinch-prompt";
+export const GESTURE_SEMANTIC_FIST_PROMPT_STORAGE = "motionlab-gesture-semantic-fist-prompt";
 
 export function getAiWorkflowApiKey() {
   if (typeof window === "undefined") return "";

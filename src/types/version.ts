@@ -24,6 +24,7 @@ export interface MotionVersion {
   videoWidth?: number;
   videoHeight?: number;
   pixelCount?: number;
+  duration?: number;
   provider?: "seedance" | "runninghub" | string;
   model?: string | null;
   archivedAt?: string | null;

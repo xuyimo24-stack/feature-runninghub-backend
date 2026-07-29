@@ -1,5 +1,6 @@
 import type { CreateJobInput, Job } from "./job";
 import type { MotionVersion } from "./version";
+import type { MotionWork, WorkClipInput } from "./work";
 import type { ParticipantSession, UploadedAsset } from "./project";
 
 export type StartSessionResponse = ParticipantSession;
@@ -22,6 +23,14 @@ export interface ExtractedFrame {
   url: string;
 }
 export interface GetVersionFramesResponse { frames: ExtractedFrame[] }
+export interface GetWorksResponse { works: MotionWork[] }
+export interface CreateWorkInput {
+  projectId: string;
+  title?: string;
+  clips: WorkClipInput[];
+}
+export interface CreateWorkResponse { work: MotionWork }
+export interface DeleteWorkResponse { ok: true }
 
 export interface LogEventInput {
   projectId: string;
@@ -41,5 +50,8 @@ export interface ApiService {
   archiveVersion(versionId: string): Promise<VersionActionResponse>;
   deleteVersion(versionId: string): Promise<DeleteVersionResponse>;
   getVersionFrames(versionId: string): Promise<GetVersionFramesResponse>;
+  getProjectWorks(projectId: string): Promise<GetWorksResponse>;
+  createWork(input: CreateWorkInput): Promise<CreateWorkResponse>;
+  deleteWork(workId: string): Promise<DeleteWorkResponse>;
   logEvent(input: LogEventInput): Promise<void>;
 }

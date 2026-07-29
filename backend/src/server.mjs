@@ -2,7 +2,7 @@ import { createServer } from "node:http";
 import { createReadStream, existsSync } from "node:fs";
 import { chmod, mkdir, readFile, readdir, rm, stat, unlink, writeFile } from "node:fs/promises";
 import { spawn } from "node:child_process";
-import { basename, extname, resolve } from "node:path";
+import { basename, dirname, extname, resolve } from "node:path";
 import { Readable } from "node:stream";
 import { fileURLToPath } from "node:url";
 import ffmpegPath from "ffmpeg-static";
@@ -44,6 +44,7 @@ const sessions = new Map();
 const assets = new Map();
 const jobs = new Map();
 const versions = new Map();
+const works = new Map();
 const events = [];
 const requestToJob = new Map();
 
@@ -54,6 +55,7 @@ async function loadState() {
     for (const [id, asset] of state.assets || []) assets.set(id, asset);
     for (const [id, job] of state.jobs || []) jobs.set(id, job);
     for (const [id, version] of state.versions || []) versions.set(id, version);
+    for (const [id, work] of state.works || []) works.set(id, work);
   } catch {
     // First run or partial local state is fine for this prototype.
   }
@@ -66,6 +68,7 @@ async function saveState() {
     assets: [...assets.entries()],
     jobs: [...jobs.entries()],
     versions: [...versions.entries()],
+    works: [...works.entries()],
   }, null, 2));
 }
 
@@ -226,7 +229,7 @@ async function probeVideoDimensions(filePath) {
     const ffprobe = spawn(config.ffprobePath, [
       "-v", "error",
       "-select_streams", "v:0",
-      "-show_entries", "stream=width,height",
+      "-show_entries", "stream=width,height:format=duration",
       "-of", "json",
       filePath,
     ]);
@@ -236,11 +239,18 @@ async function probeVideoDimensions(filePath) {
     ffprobe.on("close", (code) => {
       if (code !== 0) return resolveProbe(null);
       try {
-        const stream = JSON.parse(stdout)?.streams?.[0];
+        const parsed = JSON.parse(stdout);
+        const stream = parsed?.streams?.[0];
         const width = Number(stream?.width);
         const height = Number(stream?.height);
         if (!Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) return resolveProbe(null);
-        return resolveProbe({ videoWidth: width, videoHeight: height, pixelCount: width * height });
+        const duration = Number(parsed?.format?.duration);
+        return resolveProbe({
+          videoWidth: width,
+          videoHeight: height,
+          pixelCount: width * height,
+          ...(Number.isFinite(duration) && duration > 0 ? { duration } : {}),
+        });
       } catch {
         return resolveProbe(null);
       }
@@ -250,7 +260,7 @@ async function probeVideoDimensions(filePath) {
 
 async function enrichVersionMediaInfo(version) {
   if (!version || version.outputType !== "video") return version;
-  if (version.videoWidth && version.videoHeight && version.pixelCount) return version;
+  if (version.videoWidth && version.videoHeight && version.pixelCount && Number(version.duration) > 0) return version;
   const outputName = outputRelativeNameFromUrl(version.outputUrl, version.fileName || "output.mp4");
   if (!outputName) return version;
   const dimensions = await probeVideoDimensions(resolveOutputPath(outputName));
@@ -314,12 +324,121 @@ async function listExtractedFrames(versionId) {
   }
 }
 
+async function ensureVersionVideoPath(version) {
+  const outputName = outputRelativeNameFromUrl(version.outputUrl, version.fileName || "output.mp4");
+  const inputPath = resolveOutputPath(outputName);
+  try {
+    await stat(inputPath);
+    return inputPath;
+  } catch {
+    // Older versions may not have been downloaded locally, so recover from
+    // the provider URL before attempting to extract frames.
+  }
+
+  const remoteUrl = String(version.remoteOutputUrl || "");
+  if (!/^https?:\/\//i.test(remoteUrl)) throw new Error("视频文件不存在，无法抽取帧。");
+  const response = await fetch(remoteUrl);
+  if (!response.ok) throw new Error(`视频文件下载失败：${response.status}`);
+  await mkdir(dirname(inputPath), { recursive: true });
+  await writeFile(inputPath, Buffer.from(await response.arrayBuffer()));
+  return inputPath;
+}
+
+async function runFfmpeg(args) {
+  await ensureExecutable(config.ffmpegPath);
+  await new Promise((resolveRun, rejectRun) => {
+    const ffmpeg = spawn(config.ffmpegPath, args);
+    let stderr = "";
+    ffmpeg.stderr.on("data", (chunk) => { stderr += chunk.toString(); });
+    ffmpeg.on("error", rejectRun);
+    ffmpeg.on("close", (code) => {
+      if (code === 0) return resolveRun();
+      return rejectRun(new Error(stderr.trim() || `视频剪辑失败（ffmpeg exit ${code}）。`));
+    });
+  });
+}
+
+function clipTime(value, fallback, minimum, maximum) {
+  const parsed = Number(value);
+  const safe = Number.isFinite(parsed) ? parsed : fallback;
+  return Math.min(Math.max(safe, minimum), maximum);
+}
+
+async function createWorkVideo(input) {
+  const projectId = String(input?.projectId || "").trim();
+  const requestedClips = Array.isArray(input?.clips) ? input.clips : [];
+  if (!projectId) throw new Error("作品缺少项目 ID。");
+  if (!requestedClips.length) throw new Error("请至少选择一个版本进行剪辑。");
+  if (requestedClips.length > 12) throw new Error("一次最多可剪辑 12 个版本。");
+  ensureProjectSession(projectId);
+
+  const clips = [];
+  for (const requestedClip of requestedClips) {
+    const version = versions.get(String(requestedClip?.versionId || ""));
+    if (!version || version.projectId !== projectId || version.outputType !== "video") {
+      throw new Error("所选版本不可用于剪辑。");
+    }
+    const inputPath = await ensureVersionVideoPath(version);
+    const media = await probeVideoDimensions(inputPath);
+    const sourceDuration = Number(media?.duration || version.duration);
+    if (!Number.isFinite(sourceDuration) || sourceDuration <= 0) {
+      throw new Error(`无法读取“${version.title}”的视频时长。`);
+    }
+    const start = clipTime(requestedClip.start, 0, 0, Math.max(0, sourceDuration - 0.05));
+    const end = clipTime(requestedClip.end, sourceDuration, start + 0.05, sourceDuration);
+    clips.push({ version, inputPath, start, end, duration: end - start });
+  }
+
+  const id = makeId("work");
+  const relativeName = `works/${id}.mp4`;
+  const outputPath = resolveOutputPath(relativeName);
+  await mkdir(dirname(outputPath), { recursive: true });
+  const filterParts = clips.map((clip, index) => (
+    `[${index}:v]trim=start=${clip.start.toFixed(3)}:end=${clip.end.toFixed(3)},setpts=PTS-STARTPTS,scale=848:480:force_original_aspect_ratio=decrease,pad=848:480:(ow-iw)/2:(oh-ih)/2:color=black,fps=24,format=yuv420p[v${index}]`
+  ));
+  const concatInputs = clips.map((_, index) => `[v${index}]`).join("");
+  const filterGraph = `${filterParts.join(";")};${concatInputs}concat=n=${clips.length}:v=1:a=0[outv]`;
+  await runFfmpeg([
+    "-hide_banner", "-loglevel", "error", "-y",
+    ...clips.flatMap((clip) => ["-i", clip.inputPath]),
+    "-filter_complex", filterGraph,
+    "-map", "[outv]",
+    "-an",
+    "-c:v", "libx264",
+    "-preset", "fast",
+    "-crf", "20",
+    "-movflags", "+faststart",
+    outputPath,
+  ]);
+  const media = await probeVideoDimensions(outputPath);
+  const work = {
+    id,
+    projectId,
+    title: String(input?.title || "Untitled Work").trim().slice(0, 100) || "Untitled Work",
+    outputUrl: mediaUrl("outputs", relativeName),
+    outputType: "video",
+    mimeType: "video/mp4",
+    fileName: basename(relativeName),
+    duration: Number(media?.duration || clips.reduce((total, clip) => total + clip.duration, 0)),
+    clips: clips.map((clip) => ({
+      versionId: clip.version.id,
+      start: clip.start,
+      end: clip.end,
+      duration: clip.duration,
+      title: clip.version.title,
+      sourceType: clip.version.sourceType,
+    })),
+    createdAt: nowIso(),
+  };
+  works.set(work.id, work);
+  await saveState();
+  return work;
+}
+
 async function extractVersionFrames(versionId) {
   const version = versions.get(versionId);
   if (!version || version.outputType !== "video") throw new Error("视频版本不存在。");
-  const outputName = safeName(version.fileName || basename(version.outputUrl), "output.mp4");
-  const inputPath = resolve(outputDir, outputName);
-  await stat(inputPath);
+  const inputPath = await ensureVersionVideoPath(version);
   const safeVersionId = safeName(versionId, "version");
   const targetDir = resolve(frameDir, safeVersionId);
   await mkdir(targetDir, { recursive: true });
@@ -360,6 +479,7 @@ function titleForMode(input) {
     initial: "Initial motion",
     text_edit: "Text edit",
     motion_edit: "Gesture edit",
+    gesture_semantic: "Gesture semantics",
     combined_edit: "Combined edit",
   };
   return `${labels[input.mode] || "Motion"} - ${new Date().toLocaleTimeString("zh-CN", { hour12: false })}`;
@@ -701,8 +821,8 @@ async function runSeedance(input, apiKey, job) {
   if (!prompt) throw new Error("缺少 Seedance 提示词。");
 
   const content = [{ type: "text", text: prompt }];
-  if (input.mode === "initial") {
-    if (!input.referenceAssetId) throw new Error("Seedance Create 需要先上传 reference 图片。");
+  if (input.mode === "initial" || input.mode === "gesture_semantic") {
+    if (!input.referenceAssetId) throw new Error(input.mode === "gesture_semantic" ? "Gesture Semantics 需要先选择一个输入帧。" : "Seedance Create 需要先上传 reference 图片。");
     const asset = assets.get(input.referenceAssetId);
     if (!asset) throw new Error("引用图资源不存在。");
     content.push({
@@ -731,7 +851,7 @@ async function runSeedance(input, apiKey, job) {
       });
     }
   } else {
-    throw new Error("Seedance 只用于 Create 和 Text Edit。");
+    throw new Error("Seedance 只用于 Create、Text Edit 和 Gesture Semantics。");
   }
 
   let createResult;
@@ -1042,6 +1162,35 @@ async function handleApi(req, res, pathname) {
     } catch (frameError) {
       return error(res, 400, "FRAME_EXTRACTION_FAILED", frameError.message || "视频抽帧失败。");
     }
+  }
+
+  const projectWorksMatch = pathname.match(/^\/api\/projects\/([^/]+)\/works$/);
+  if (req.method === "GET" && projectWorksMatch) {
+    const projectId = decodeURIComponent(projectWorksMatch[1]);
+    ensureProjectSession(projectId);
+    const list = [...works.values()]
+      .filter((work) => work.projectId === projectId)
+      .sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)));
+    return json(res, 200, { works: list });
+  }
+
+  if (req.method === "POST" && pathname === "/api/works") {
+    try {
+      const work = await createWorkVideo(await readJson(req));
+      return json(res, 201, { work });
+    } catch (workError) {
+      return error(res, 400, "WORK_CREATION_FAILED", workError.message || "作品剪辑失败。");
+    }
+  }
+
+  const deleteWorkMatch = pathname.match(/^\/api\/works\/([^/]+)$/);
+  if (req.method === "DELETE" && deleteWorkMatch) {
+    const work = works.get(decodeURIComponent(deleteWorkMatch[1]));
+    if (!work) return error(res, 404, "WORK_NOT_FOUND", "作品不存在。");
+    works.delete(work.id);
+    await rm(resolveOutputPath(outputRelativeNameFromUrl(work.outputUrl, work.fileName || "work.mp4")), { force: true });
+    await saveState();
+    return json(res, 200, { ok: true });
   }
 
   if (req.method === "POST" && pathname === "/api/events") {

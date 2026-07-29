@@ -1,4 +1,4 @@
-import type { ApiService, MotionVersion, UploadedAsset } from "../types";
+import type { ApiService, MotionVersion, MotionWork, UploadedAsset } from "../types";
 import { getAiWorkflowApiKey, getSeedanceApiKey } from "../utils/ai-workflow-api-key";
 import { apiRequest, resolveApiUrl } from "./client";
 
@@ -12,6 +12,11 @@ const normalizeVersion = (version: MotionVersion): MotionVersion => ({
 const normalizeAsset = (asset: UploadedAsset): UploadedAsset => ({
   ...asset,
   previewUrl: resolveApiUrl(asset.previewUrl),
+});
+
+const normalizeWork = (work: MotionWork): MotionWork => ({
+  ...work,
+  outputUrl: resolveApiUrl(work.outputUrl) ?? work.outputUrl,
 });
 
 export const realApi: ApiService = {
@@ -66,6 +71,20 @@ export const realApi: ApiService = {
   async getVersionFrames(versionId) {
     const response = await apiRequest<Awaited<ReturnType<ApiService["getVersionFrames"]>>>(`/api/versions/${encodeURIComponent(versionId)}/frames`);
     return { frames: response.frames.map((frame) => ({ ...frame, url: resolveApiUrl(frame.url) ?? frame.url })) };
+  },
+  async getProjectWorks(projectId) {
+    const response = await apiRequest<Awaited<ReturnType<ApiService["getProjectWorks"]>>>(`/api/projects/${encodeURIComponent(projectId)}/works`);
+    return { works: response.works.map(normalizeWork) };
+  },
+  async createWork(input) {
+    const response = await apiRequest<Awaited<ReturnType<ApiService["createWork"]>>>("/api/works", {
+      method: "POST",
+      body: JSON.stringify(input),
+    });
+    return { work: normalizeWork(response.work) };
+  },
+  deleteWork(workId) {
+    return apiRequest(`/api/works/${encodeURIComponent(workId)}`, { method: "DELETE" });
   },
   async logEvent(input) {
     await apiRequest("/api/events", { method: "POST", body: JSON.stringify(input) });

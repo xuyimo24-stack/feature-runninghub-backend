@@ -4,17 +4,25 @@ import { ApiRequestError } from "./api/client";
 import { useJobPolling } from "./hooks/useJobPolling";
 import { useParticipantSession } from "./hooks/useParticipantSession";
 import { useProjectVersions } from "./hooks/useProjectVersions";
-import { JOB_STATUS_LABELS, type CameraMotionData, type GestureData, type GesturePoint, type GetJobResponse, type JobMode, type MotionVersion } from "./types";
+import { JOB_STATUS_LABELS, type CameraMotionData, type GestureData, type GesturePoint, type GetJobResponse, type JobMode, type MotionVersion, type MotionWork, type WorkClipInput } from "./types";
 import { createClientRequestId } from "./utils/create-client-request-id";
-import { AI_WORKFLOW_API_KEY_STORAGE, AI_WORKFLOW_FRAME_RATE_STORAGE, AI_WORKFLOW_FRAMES_STORAGE, AI_WORKFLOW_HEIGHT_STORAGE, AI_WORKFLOW_ID_STORAGE, AI_WORKFLOW_NEGATIVE_PROMPT_STORAGE, AI_WORKFLOW_PROMPT_STORAGE, AI_WORKFLOW_WIDTH_STORAGE, SEEDANCE_API_KEY_STORAGE, SEEDANCE_MODEL_STORAGE } from "./utils/ai-workflow-api-key";
+import { AI_WORKFLOW_API_KEY_STORAGE, AI_WORKFLOW_FRAME_RATE_STORAGE, AI_WORKFLOW_FRAMES_STORAGE, AI_WORKFLOW_HEIGHT_STORAGE, AI_WORKFLOW_ID_STORAGE, AI_WORKFLOW_NEGATIVE_PROMPT_STORAGE, AI_WORKFLOW_PROMPT_STORAGE, AI_WORKFLOW_WIDTH_STORAGE, GESTURE_SEMANTIC_FIST_PROMPT_STORAGE, GESTURE_SEMANTIC_OPEN_PALM_PROMPT_STORAGE, GESTURE_SEMANTIC_PINCH_PROMPT_STORAGE, SEEDANCE_API_KEY_STORAGE, SEEDANCE_MODEL_STORAGE } from "./utils/ai-workflow-api-key";
 import { exportProjectJson } from "./utils/export-project-json";
 
-type Page = "create" | "text" | "motion" | "versions" | "settings";
+type Page = "create" | "text" | "motion" | "versions" | "works" | "settings";
 type ReferenceId = "paper" | "orb" | "ramp";
 type SubjectType = "camera" | "object" | "character";
 type HandSide = "left" | "right";
 type HandTrackingMode = HandSide | "both";
-type MotionControlTarget = "object" | "camera";
+type MotionControlTarget = "object" | "camera" | "semantic";
+type SemanticGestureId = "open_palm" | "pinch" | "fist";
+type SemanticGestureObservation = {
+  id: SemanticGestureId;
+  side: HandSide;
+  intensity: number;
+  confidence: number;
+} | null;
+type SemanticPrompts = Record<SemanticGestureId, string>;
 type GestureTracks = Partial<Record<HandSide, GesturePoint[][]>>;
 type TrackedHand = { side: HandSide; landmarks: HandLandmark[] };
 type SelectedPath = { side: HandSide; index: number } | null;
@@ -99,6 +107,29 @@ const SEEDANCE_MODELS = [
   { id: "doubao-seedance-2-0-260128", label: "Doubao Seedance 2.0" },
   { id: "doubao-seedance-2-0-mini-260615", label: "Doubao Seedance 2.0 Mini" },
 ];
+const DEFAULT_SEMANTIC_PROMPTS: SemanticPrompts = {
+  open_palm: "让主体展开、舒展并表现出开放、欢迎的动作，画面情绪更明亮。",
+  pinch: "让主体或关键元素收拢、聚焦并产生精细而克制的变化。",
+  fist: "让主体表现出蓄力、坚定和强烈冲击感，动作更有力量。",
+};
+const SEMANTIC_GESTURE_LABELS: Record<SemanticGestureId, string> = {
+  open_palm: "Open Palm",
+  pinch: "Pinch",
+  fist: "Fist",
+};
+
+function sourceTypeLabel(sourceType: JobMode) {
+  if (sourceType === "initial") return "Initial Motion";
+  if (sourceType === "text_edit") return "Text Edit";
+  if (sourceType === "gesture_semantic") return "Gesture Semantics";
+  return "Motion Edit";
+}
+
+function pageForJobMode(mode: JobMode): Page {
+  if (mode === "initial") return "create";
+  if (mode === "text_edit") return "text";
+  return "motion";
+}
 
 function normalizeRunningHubWorkflowId(value: string) {
   const trimmed = value.trim();
@@ -127,6 +158,40 @@ function normalizeAngleDelta(value: number) {
   while (next > 180) next -= 360;
   while (next < -180) next += 360;
   return next;
+}
+
+function cameraStageOffset(cameraMotion: CameraMotionData) {
+  return {
+    x: cameraMotion.panX / DEFAULT_WORKFLOW_WIDTH * STAGE_VIEWBOX_WIDTH,
+    y: cameraMotion.panY / DEFAULT_WORKFLOW_HEIGHT * STAGE_VIEWBOX_HEIGHT,
+  };
+}
+
+function cameraSvgTransform(cameraMotion?: CameraMotionData) {
+  if (!cameraMotion?.enabled) return undefined;
+  const offset = cameraStageOffset(cameraMotion);
+  const centerX = STAGE_VIEWBOX_WIDTH / 2;
+  const centerY = STAGE_VIEWBOX_HEIGHT / 2;
+  return `translate(${offset.x} ${offset.y}) translate(${centerX} ${centerY}) rotate(${cameraMotion.roll}) scale(${cameraMotion.zoom}) translate(${-centerX} ${-centerY})`;
+}
+
+function mapScreenPointToCameraBase(point: { x: number; y: number }, cameraMotion: CameraMotionData) {
+  if (!cameraMotion.enabled) return point;
+  const centerX = STAGE_VIEWBOX_WIDTH / 2;
+  const centerY = STAGE_VIEWBOX_HEIGHT / 2;
+  const offset = cameraStageOffset(cameraMotion);
+  const radians = cameraMotion.roll * Math.PI / 180;
+  const cosine = Math.cos(radians);
+  const sine = Math.sin(radians);
+  const zoom = Math.max(0.001, cameraMotion.zoom);
+  const screenX = point.x * STAGE_VIEWBOX_WIDTH - centerX - offset.x;
+  const screenY = point.y * STAGE_VIEWBOX_HEIGHT - centerY - offset.y;
+  const baseX = centerX + (cosine * screenX + sine * screenY) / zoom;
+  const baseY = centerY + (-sine * screenX + cosine * screenY) / zoom;
+  return {
+    x: clampNumber(baseX / STAGE_VIEWBOX_WIDTH, 0, 1),
+    y: clampNumber(baseY / STAGE_VIEWBOX_HEIGHT, 0, 1),
+  };
 }
 
 function heightForPresetWidth(width: number) {
@@ -249,6 +314,65 @@ const propertyOptions: Record<SubjectType, Array<{ value: string; label: string 
 };
 
 type HandLandmark = { x: number; y: number; z?: number };
+function landmarkDistance(a: HandLandmark, b: HandLandmark) {
+  return Math.hypot(a.x - b.x, a.y - b.y, (a.z ?? 0) - (b.z ?? 0));
+}
+
+function landmarkAngle(center: HandLandmark, a: HandLandmark, b: HandLandmark) {
+  const ax = a.x - center.x;
+  const ay = a.y - center.y;
+  const az = (a.z ?? 0) - (center.z ?? 0);
+  const bx = b.x - center.x;
+  const by = b.y - center.y;
+  const bz = (b.z ?? 0) - (center.z ?? 0);
+  const denominator = Math.max(0.000001, Math.hypot(ax, ay, az) * Math.hypot(bx, by, bz));
+  const cosine = clampNumber((ax * bx + ay * by + az * bz) / denominator, -1, 1);
+  return Math.acos(cosine) * 180 / Math.PI;
+}
+
+function handLandmarkArea(landmarks: HandLandmark[]) {
+  if (!landmarks.length) return 0;
+  const xs = landmarks.map((point) => point.x);
+  const ys = landmarks.map((point) => point.y);
+  return (Math.max(...xs) - Math.min(...xs)) * (Math.max(...ys) - Math.min(...ys));
+}
+
+function classifySemanticGesture(landmarks: HandLandmark[], side: HandSide): SemanticGestureObservation {
+  const wrist = landmarks[0];
+  const middleMcp = landmarks[9];
+  const thumbTip = landmarks[4];
+  const indexTip = landmarks[8];
+  if (!wrist || !middleMcp || !thumbTip || !indexTip) return null;
+  const scale = Math.max(0.001, landmarkDistance(wrist, middleMcp));
+  const pinchNorm = landmarkDistance(thumbTip, indexTip) / scale;
+  const fingerChains: Array<[number, number, number]> = [[5, 6, 8], [9, 10, 12], [13, 14, 16], [17, 18, 20]];
+  const straightness = fingerChains.map(([mcp, pip, tip]) => {
+    if (!landmarks[mcp] || !landmarks[pip] || !landmarks[tip]) return 0;
+    return clampNumber((landmarkAngle(landmarks[pip], landmarks[mcp], landmarks[tip]) - 65) / 100, 0, 1);
+  });
+  const fingerReach = fingerChains.map(([mcp, , tip]) => {
+    if (!landmarks[mcp] || !landmarks[tip]) return 2;
+    return landmarkDistance(landmarks[tip], wrist) / Math.max(0.001, landmarkDistance(landmarks[mcp], wrist));
+  });
+  const averageStraightness = straightness.reduce((sum, value) => sum + value, 0) / straightness.length;
+  const foldedCount = straightness.filter((value) => value < 0.42).length;
+  const foldedByReach = fingerReach.filter((value) => value < 1.65).length;
+  const reachCurl = fingerReach.reduce((sum, value) => sum + clampNumber((1.8 - value) / 0.9, 0, 1), 0) / fingerReach.length;
+
+  // A closed fist often brings the thumb and index finger close together, so test it before pinch.
+  if ((foldedCount >= 3 || foldedByReach >= 3) && averageStraightness < 0.65) {
+    const confidence = clampNumber(Math.max((0.68 - averageStraightness) / 0.55, reachCurl), 0, 1);
+    return { id: "fist", side, intensity: Math.round(clampNumber(confidence * 100, 5, 100)), confidence: Math.max(0.56, confidence) };
+  }
+  if (pinchNorm < 0.62) {
+    return { id: "pinch", side, intensity: Math.round(clampNumber((0.7 - pinchNorm) / 0.55 * 100, 5, 100)), confidence: clampNumber((0.7 - pinchNorm) / 0.55, 0, 1) };
+  }
+  if (averageStraightness > 0.62) {
+    const confidence = clampNumber((averageStraightness - 0.55) / 0.45, 0, 1);
+    return { id: "open_palm", side, intensity: Math.round(clampNumber(confidence * 100, 5, 100)), confidence };
+  }
+  return null;
+}
 type HandLandmarkerResult = {
   landmarks?: HandLandmark[][];
   handednesses?: Array<Array<{ categoryName?: string }>>;
@@ -321,12 +445,13 @@ function pageFromPath(pathname: string): Page {
   if (pathname.startsWith("/edit/text")) return "text";
   if (pathname.startsWith("/edit/motion")) return "motion";
   if (pathname.startsWith("/versions")) return "versions";
+  if (pathname.startsWith("/works")) return "works";
   if (pathname.startsWith("/settings")) return "settings";
   return "create";
 }
 
 function pathForPage(page: Page) {
-  return page === "create" ? "/create" : page === "text" ? "/edit/text" : page === "motion" ? "/edit/motion" : page === "versions" ? "/versions" : "/settings";
+  return page === "create" ? "/create" : page === "text" ? "/edit/text" : page === "motion" ? "/edit/motion" : page === "versions" ? "/versions" : page === "works" ? "/works" : "/settings";
 }
 
 function formatTime(totalSeconds: number) {
@@ -352,13 +477,14 @@ function frameTimesForDuration(duration: number, count: number) {
   });
 }
 
-function Icon({ name }: { name: "brand" | "create" | "text" | "motion" | "versions" | "export" | "settings" | "camera" | "object" | "tip" | "spark" }) {
+function Icon({ name }: { name: "brand" | "create" | "text" | "motion" | "versions" | "works" | "export" | "settings" | "camera" | "object" | "tip" | "spark" }) {
   const paths: Record<string, React.ReactNode> = {
     brand: <><path d="M5 19V10m5 9V5m5 14V8m4 11V3" /><path d="M5 10l5-3 5 2 4-6" /></>,
     create: <><path d="M3 11.5 12 4l9 7.5" /><path d="M5.5 10.5V20h13v-9.5M9 20v-6h6v6" /></>,
     text: <><path d="M5 5h14M12 5v14M8 19h8" /></>,
     motion: <><path d="M8 12V7.5a1.5 1.5 0 0 1 3 0V11m0-4.5a1.5 1.5 0 0 1 3 0V11m0-3a1.5 1.5 0 0 1 3 0v4m0-2a1.5 1.5 0 0 1 3 0v4c0 4-3 7-7 7h-1c-3 0-5-2-6-4l-2-4a1.7 1.7 0 0 1 3-1l1 1" /></>,
     versions: <><path d="M4 12a8 8 0 1 0 2.3-5.7L4 8.5" /><path d="M4 4v4.5h4.5M12 8v5l3 2" /></>,
+    works: <><rect x="3" y="4" width="18" height="16" rx="2" /><path d="M3 9h18M8 4v16M16 4v16" /></>,
     export: <><path d="M12 3v12m0-12 4 4m-4-4L8 7" /><path d="M5 13v7h14v-7" /></>,
     settings: <><path d="M12 15.5a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7Z" /><path d="M19.4 15a1.8 1.8 0 0 0 .36 1.98l.04.04a2.1 2.1 0 0 1-2.97 2.97l-.04-.04a1.8 1.8 0 0 0-1.98-.36 1.8 1.8 0 0 0-1.09 1.65V21.3a2.1 2.1 0 0 1-4.2 0v-.06a1.8 1.8 0 0 0-1.09-1.65 1.8 1.8 0 0 0-1.98.36l-.04.04a2.1 2.1 0 0 1-2.97-2.97l.04-.04A1.8 1.8 0 0 0 3.8 15a1.8 1.8 0 0 0-1.65-1.09H2.1a2.1 2.1 0 0 1 0-4.2h.06A1.8 1.8 0 0 0 3.8 8.62a1.8 1.8 0 0 0-.36-1.98l-.04-.04a2.1 2.1 0 0 1 2.97-2.97l.04.04a1.8 1.8 0 0 0 1.98.36 1.8 1.8 0 0 0 1.09-1.65V2.1a2.1 2.1 0 0 1 4.2 0v.06a1.8 1.8 0 0 0 1.09 1.65 1.8 1.8 0 0 0 1.98-.36l.04-.04a2.1 2.1 0 0 1 2.97 2.97l-.04.04a1.8 1.8 0 0 0-.36 1.98 1.8 1.8 0 0 0 1.65 1.09h.06a2.1 2.1 0 0 1 0 4.2h-.06A1.8 1.8 0 0 0 19.4 15Z" /></>,
     camera: <><rect x="3" y="6" width="18" height="13" rx="2" /><path d="m8 6 1.5-2h5L16 6" /><circle cx="12" cy="12.5" r="3" /></>,
@@ -488,6 +614,7 @@ function MotionStage({
   const hasReferenceImage = Boolean(referencePreviewUrl);
   const showGeneratedOutput = Boolean(isDisplayableOutput(previewUrl));
   const showVideoOutput = showGeneratedOutput && !imageOutput;
+  const pathCameraTransform = cameraSvgTransform(cameraMotion);
 
   useEffect(() => {
     const video = videoRef.current;
@@ -534,14 +661,17 @@ function MotionStage({
       />)}
       {!showGeneratedOutput && pending && <div className="motion-pending-screen" />}
       {!showGeneratedOutput && <>
-        {!pending && hasReferenceImage && <img
-          className="stage-reference-image"
-          src={referencePreviewUrl}
-          alt="Uploaded reference"
-          style={cameraMotion?.enabled ? {
-            transform: `translate(${cameraMotion.panX / DEFAULT_WORKFLOW_WIDTH * 100}%, ${cameraMotion.panY / DEFAULT_WORKFLOW_HEIGHT * 100}%) rotate(${cameraMotion.roll}deg) scale(${cameraMotion.zoom})`,
-          } : undefined}
-        />}
+        {!pending && hasReferenceImage && <>
+          {cameraMotion?.enabled && <img className="stage-reference-backdrop" src={referencePreviewUrl} alt="" aria-hidden="true" />}
+          <img
+            className="stage-reference-image"
+            src={referencePreviewUrl}
+            alt="Uploaded reference"
+            style={cameraMotion?.enabled ? {
+              transform: `translate(${cameraMotion.panX / DEFAULT_WORKFLOW_WIDTH * 100}%, ${cameraMotion.panY / DEFAULT_WORKFLOW_HEIGHT * 100}%) rotate(${cameraMotion.roll}deg) scale(${cameraMotion.zoom})`,
+            } : undefined}
+          />
+        </>}
       </>}
       {(showPath || trackedHands.length > 0) && <svg className={`motion-path ${mode === "motion" ? "mapped" : ""}`} viewBox={`0 0 ${STAGE_VIEWBOX_WIDTH} ${STAGE_VIEWBOX_HEIGHT}`} aria-hidden="true">
         {trackedHands.map((hand) => <g key={hand.side} className={`stage-hand-skeleton ${hand.side}-hand-skeleton`}>
@@ -552,16 +682,18 @@ function MotionStage({
           })}
           {hand.landmarks.map((point, index) => <circle key={index} cx={(1 - point.x) * STAGE_VIEWBOX_WIDTH} cy={point.y * STAGE_VIEWBOX_HEIGHT} r={index === 4 || index === 8 ? 4.6 : 3.2} />)}
         </g>)}
-        {showPath && gestureTracks.left?.map((track, index) => {
-          const path = gesturePointsToPath(track);
-          return path ? <path key={`left-${index}`} className={`left-hand-path ${selectedPath?.side === "left" && selectedPath.index === index ? "selected-path" : ""}`} d={path} onClick={(event) => { event.stopPropagation(); onSelectPath?.({ side: "left", index }); }} /> : null;
-        })}
-        {showPath && gestureTracks.right?.map((track, index) => {
-          const path = gesturePointsToPath(track);
-          return path ? <path key={`right-${index}`} className={`right-hand-path ${selectedPath?.side === "right" && selectedPath.index === index ? "selected-path" : ""}`} d={path} onClick={(event) => { event.stopPropagation(); onSelectPath?.({ side: "right", index }); }} /> : null;
-        })}
-        {showPath && gestureTracks.left?.map((track, index) => track.length >= 2 ? <g key={`left-node-${index}`} className={selectedPath?.side === "left" && selectedPath.index === index ? "selected-path-nodes" : ""}><circle className="left-hand-node" cx={track[0].x * STAGE_VIEWBOX_WIDTH} cy={track[0].y * STAGE_VIEWBOX_HEIGHT} r="8" /><circle className="left-hand-node" cx={track[track.length - 1].x * STAGE_VIEWBOX_WIDTH} cy={track[track.length - 1].y * STAGE_VIEWBOX_HEIGHT} r="8" /></g> : null)}
-        {showPath && gestureTracks.right?.map((track, index) => track.length >= 2 ? <g key={`right-node-${index}`} className={selectedPath?.side === "right" && selectedPath.index === index ? "selected-path-nodes" : ""}><circle className="right-hand-node" cx={track[0].x * STAGE_VIEWBOX_WIDTH} cy={track[0].y * STAGE_VIEWBOX_HEIGHT} r="8" /><circle className="right-hand-node" cx={track[track.length - 1].x * STAGE_VIEWBOX_WIDTH} cy={track[track.length - 1].y * STAGE_VIEWBOX_HEIGHT} r="8" /></g> : null)}
+        {showPath && <g className="camera-bound-paths" transform={pathCameraTransform}>
+          {gestureTracks.left?.map((track, index) => {
+            const path = gesturePointsToPath(track);
+            return path ? <path key={`left-${index}`} className={`left-hand-path ${selectedPath?.side === "left" && selectedPath.index === index ? "selected-path" : ""}`} d={path} onClick={(event) => { event.stopPropagation(); onSelectPath?.({ side: "left", index }); }} /> : null;
+          })}
+          {gestureTracks.right?.map((track, index) => {
+            const path = gesturePointsToPath(track);
+            return path ? <path key={`right-${index}`} className={`right-hand-path ${selectedPath?.side === "right" && selectedPath.index === index ? "selected-path" : ""}`} d={path} onClick={(event) => { event.stopPropagation(); onSelectPath?.({ side: "right", index }); }} /> : null;
+          })}
+          {gestureTracks.left?.map((track, index) => track.length >= 2 ? <g key={`left-node-${index}`} className={selectedPath?.side === "left" && selectedPath.index === index ? "selected-path-nodes" : ""}><circle className="left-hand-node" cx={track[0].x * STAGE_VIEWBOX_WIDTH} cy={track[0].y * STAGE_VIEWBOX_HEIGHT} r="8" /><circle className="left-hand-node" cx={track[track.length - 1].x * STAGE_VIEWBOX_WIDTH} cy={track[track.length - 1].y * STAGE_VIEWBOX_HEIGHT} r="8" /></g> : null)}
+          {gestureTracks.right?.map((track, index) => track.length >= 2 ? <g key={`right-node-${index}`} className={selectedPath?.side === "right" && selectedPath.index === index ? "selected-path-nodes" : ""}><circle className="right-hand-node" cx={track[0].x * STAGE_VIEWBOX_WIDTH} cy={track[0].y * STAGE_VIEWBOX_HEIGHT} r="8" /><circle className="right-hand-node" cx={track[track.length - 1].x * STAGE_VIEWBOX_WIDTH} cy={track[track.length - 1].y * STAGE_VIEWBOX_HEIGHT} r="8" /></g> : null)}
+        </g>}
       </svg>}
     </div>
   );
@@ -714,6 +846,7 @@ function SideNavigation({ page, navigate, onExport }: { page: Page; navigate: (p
     <div className="nav-divider" />
     <div className="nav-secondary">
       <button className={page === "versions" ? "active" : ""} onClick={() => navigate("versions")}><Icon name="versions" /><span>Versions</span></button>
+      <button className={page === "works" ? "active" : ""} onClick={() => navigate("works")}><Icon name="works" /><span>Works</span></button>
       <button onClick={onExport}><Icon name="export" /><span>Export</span></button>
       <button className={page === "settings" ? "active" : ""} onClick={() => navigate("settings")}><Icon name="settings" /><span>Setting</span></button>
     </div>
@@ -722,9 +855,9 @@ function SideNavigation({ page, navigate, onExport }: { page: Page; navigate: (p
 }
 
 function TopBar({ page, segment, projectName, participant, navigate, onExport }: { page: Page; segment: SelectedSegment | null; projectName: string; participant: string; navigate: (page: Page) => void; onExport: () => void }) {
-  const title = page === "create" ? "Create" : page === "text" ? "Text Edit" : page === "motion" ? "Motion Edit" : page === "versions" ? "Versions" : "Setting";
+  const title = page === "create" ? "Create" : page === "text" ? "Text Edit" : page === "motion" ? "Motion Edit" : page === "versions" ? "Versions" : page === "works" ? "Works" : "Setting";
   return <header className="top-bar">
-    <div className="page-heading"><h1>{title}</h1>{page === "create" ? <span>Build initial motion</span> : page === "versions" ? <span>Compare, preview, and apply generated takes</span> : segment && <><i>•</i><span>Segment {formatTime(segment.start)} – {formatTime(segment.end)}</span></>}</div>
+    <div className="page-heading"><h1>{title}</h1>{page === "create" ? <span>Build initial motion</span> : page === "works" ? <span>Preview and download edited works</span> : segment && <><i>•</i><span>Segment {formatTime(segment.start)} – {formatTime(segment.end)}</span></>}</div>
     <div className="top-actions">
       {(page === "text" || page === "motion" || page === "settings") && <button className="back-button" onClick={() => navigate("create")}>↩ Back to Create</button>}
       <div className="project-name">{projectName}<span>⌄</span></div>
@@ -743,6 +876,7 @@ function LiveCameraOverlay({
   onGestureTracksChange,
   onCameraMotionChange,
   onTrackedHandsChange,
+  onSemanticGestureChange,
 }: {
   trackingMode: HandTrackingMode;
   controlTarget: MotionControlTarget;
@@ -751,6 +885,7 @@ function LiveCameraOverlay({
   onGestureTracksChange: (tracks: GestureTracks) => void;
   onCameraMotionChange: (motion: CameraMotionData) => void;
   onTrackedHandsChange: (hands: TrackedHand[]) => void;
+  onSemanticGestureChange: (gesture: SemanticGestureObservation) => void;
 }) {
   const videoRef = useRef<HTMLVideoElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
@@ -762,6 +897,14 @@ function LiveCameraOverlay({
   const controlTargetRef = useRef(controlTarget);
   const cameraMotionRef = useRef(cameraMotion);
   const cameraGestureAnchorRef = useRef<CameraGestureAnchor>(null);
+  const hadTrackedHandsRef = useRef(false);
+  const semanticGestureRef = useRef<{
+    candidate: SemanticGestureId | null;
+    candidateSide: HandSide | null;
+    frames: number;
+    missingFrames: number;
+    value: SemanticGestureObservation;
+  }>({ candidate: null, candidateSide: null, frames: 0, missingFrames: 0, value: null });
   const pinchStatesRef = useRef<Record<HandSide, { pinching: boolean; pinchFrames: number; releaseFrames: number; startedAt: number }>>({
     left: { pinching: false, pinchFrames: 0, releaseFrames: 0, startedAt: 0 },
     right: { pinching: false, pinchFrames: 0, releaseFrames: 0, startedAt: 0 },
@@ -775,7 +918,8 @@ function LiveCameraOverlay({
     stopTracking();
     streamRef.current?.getTracks().forEach((track) => track.stop());
     onTrackedHandsChange([]);
-  }, [onTrackedHandsChange, stopTracking]);
+    onSemanticGestureChange(null);
+  }, [onSemanticGestureChange, onTrackedHandsChange, stopTracking]);
   useEffect(() => {
     trackingModeRef.current = trackingMode;
     cameraGestureAnchorRef.current = null;
@@ -791,7 +935,11 @@ function LiveCameraOverlay({
       left: { pinching: false, pinchFrames: 0, releaseFrames: 0, startedAt: 0 },
       right: { pinching: false, pinchFrames: 0, releaseFrames: 0, startedAt: 0 },
     };
-  }, [controlTarget]);
+    semanticGestureRef.current = { candidate: null, candidateSide: null, frames: 0, missingFrames: 0, value: null };
+    hadTrackedHandsRef.current = false;
+    onTrackedHandsChange([]);
+    onSemanticGestureChange(null);
+  }, [controlTarget, onSemanticGestureChange, onTrackedHandsChange]);
   useEffect(() => {
     cameraMotionRef.current = cameraMotion;
   }, [cameraMotion]);
@@ -807,7 +955,10 @@ function LiveCameraOverlay({
     if (videoRef.current) videoRef.current.srcObject = null;
     const context = canvasRef.current?.getContext("2d");
     if (context && canvasRef.current) context.clearRect(0, 0, canvasRef.current.width, canvasRef.current.height);
+    hadTrackedHandsRef.current = false;
     onTrackedHandsChange([]);
+    semanticGestureRef.current = { candidate: null, candidateSide: null, frames: 0, missingFrames: 0, value: null };
+    onSemanticGestureChange(null);
     setCameraState("idle");
   };
   const enableCamera = async () => {
@@ -833,6 +984,11 @@ function LiveCameraOverlay({
         const canvas = canvasRef.current;
         const context = canvas?.getContext("2d");
         if (!video || !canvas || !context || video.readyState < HTMLMediaElement.HAVE_CURRENT_DATA) {
+          if (context && canvas) context.clearRect(0, 0, canvas.width, canvas.height);
+          if (hadTrackedHandsRef.current) {
+            hadTrackedHandsRef.current = false;
+            onTrackedHandsChange([]);
+          }
           frameRef.current = window.requestAnimationFrame(trackFrame);
           return;
         }
@@ -844,15 +1000,68 @@ function LiveCameraOverlay({
         }
         const hands = result?.landmarks ?? [];
         const currentTrackingMode = trackingModeRef.current;
-        const trackedHands = hands.flatMap((hand, handIndex) => {
+        const detectedHands = hands.flatMap((hand, handIndex) => {
           const handedness = result?.handednesses?.[handIndex]?.[0]?.categoryName?.toLowerCase();
           if (handedness !== "left" && handedness !== "right") return [];
           const side = handedness as HandSide;
-          if (currentTrackingMode !== "both" && side !== currentTrackingMode) return [];
           return [{ side, landmarks: hand }];
         });
+        const uniqueHands = (["left", "right"] as HandSide[]).flatMap((side) => {
+          const best = detectedHands
+            .filter((hand) => hand.side === side)
+            .sort((a, b) => handLandmarkArea(b.landmarks) - handLandmarkArea(a.landmarks))[0];
+          return best ? [best] : [];
+        });
+        const trackedHands = controlTargetRef.current === "semantic"
+          ? uniqueHands.slice().sort((a, b) => handLandmarkArea(b.landmarks) - handLandmarkArea(a.landmarks)).slice(0, 1)
+          : uniqueHands.filter(({ side }) => currentTrackingMode === "both" || side === currentTrackingMode);
         drawHandSkeleton(context, trackedHands.map((hand) => hand.landmarks), canvas.width, canvas.height);
-        onTrackedHandsChange(trackedHands);
+        if (trackedHands.length) {
+          hadTrackedHandsRef.current = true;
+          onTrackedHandsChange(trackedHands);
+        } else if (hadTrackedHandsRef.current) {
+          hadTrackedHandsRef.current = false;
+          onTrackedHandsChange([]);
+        }
+        if (controlTargetRef.current === "semantic") {
+          const candidate = trackedHands
+            .map(({ side, landmarks }) => classifySemanticGesture(landmarks, side))
+            .filter((value): value is Exclude<SemanticGestureObservation, null> => Boolean(value))
+            .sort((a, b) => b.confidence - a.confidence)[0] ?? null;
+          const stabilizer = semanticGestureRef.current;
+          if (!candidate) {
+            stabilizer.missingFrames += 1;
+            if (stabilizer.missingFrames >= 4 && stabilizer.value) {
+              semanticGestureRef.current = { candidate: null, candidateSide: null, frames: 0, missingFrames: 0, value: null };
+              onSemanticGestureChange(null);
+            }
+          } else {
+            stabilizer.missingFrames = 0;
+            if (stabilizer.candidate === candidate.id && stabilizer.candidateSide === candidate.side) {
+              stabilizer.frames += 1;
+            }
+            else {
+              stabilizer.candidate = candidate.id;
+              stabilizer.candidateSide = candidate.side;
+              stabilizer.frames = 1;
+            }
+            if (stabilizer.frames >= 3) {
+              const intensity = stabilizer.value?.id === candidate.id && stabilizer.value.side === candidate.side
+                ? Math.round(stabilizer.value.intensity * 0.65 + candidate.intensity * 0.35)
+                : candidate.intensity;
+              const next = { ...candidate, intensity };
+              const changed = !stabilizer.value
+                || stabilizer.value.id !== next.id
+                || stabilizer.value.side !== next.side
+                || Math.abs(stabilizer.value.intensity - next.intensity) >= 1;
+              stabilizer.value = next;
+              if (changed) onSemanticGestureChange(next);
+            }
+          }
+        } else if (semanticGestureRef.current.value) {
+          semanticGestureRef.current = { candidate: null, candidateSide: null, frames: 0, missingFrames: 0, value: null };
+          onSemanticGestureChange(null);
+        }
         let tracksChanged = false;
         const activePinches: Array<{ side: HandSide; point: { x: number; y: number } }> = [];
         const seenHands = new Set<HandSide>();
@@ -866,9 +1075,15 @@ function LiveCameraOverlay({
             const pinchState = pinchStatesRef.current[side];
             const wasPinching = pinchState.pinching;
             if (isPinching && controlTargetRef.current === "object" && recordingStartedAtRef.current === null) recordingStartedAtRef.current = performance.now();
-            const nextPoint: GesturePoint = {
+            const screenPoint = {
               x: Math.min(1, Math.max(0, 1 - indexTip.x)),
               y: Math.min(1, Math.max(0, indexTip.y)),
+            };
+            const basePoint = controlTargetRef.current === "object"
+              ? mapScreenPointToCameraBase(screenPoint, cameraMotionRef.current)
+              : screenPoint;
+            const nextPoint: GesturePoint = {
+              ...basePoint,
               t: Math.max(0, Math.round(performance.now() - (recordingStartedAtRef.current ?? performance.now()))),
             };
 
@@ -880,7 +1095,7 @@ function LiveCameraOverlay({
               }
               const justStarted = !wasPinching && pinchState.pinching;
               if (pinchState.pinching) {
-                activePinches.push({ side, point: { x: nextPoint.x, y: nextPoint.y } });
+                activePinches.push({ side, point: screenPoint });
               }
               if (controlTargetRef.current === "object" && justStarted) {
                 tracksRef.current = { ...tracksRef.current, [side]: [...(tracksRef.current[side] ?? []), [nextPoint]] };
@@ -1001,14 +1216,16 @@ function TrajectoryPreview({
   controlTarget,
   gestureTracks,
   cameraMotion,
+  semanticGesture,
 }: {
   controlTarget: MotionControlTarget;
   gestureTracks: GestureTracks;
   cameraMotion: CameraMotionData;
+  semanticGesture: SemanticGestureObservation;
 }) {
   const hasLivePath = Boolean(gestureTracks.left?.some((track) => track.length) || gestureTracks.right?.some((track) => track.length));
   return <aside className="trajectory-preview">
-    <div className="trajectory-title"><strong>{controlTarget === "camera" ? "CAMERA PREVIEW" : "TRAJECTORY PREVIEW"}</strong><span>{controlTarget === "camera" ? cameraMotion.enabled ? "LIVE" : "READY" : hasLivePath ? "LIVE" : "READY"}</span></div>
+    <div className="trajectory-title"><strong>{controlTarget === "camera" ? "CAMERA PREVIEW" : controlTarget === "semantic" ? "GESTURE PREVIEW" : "TRAJECTORY PREVIEW"}</strong><span>{controlTarget === "camera" ? cameraMotion.enabled ? "LIVE" : "READY" : controlTarget === "semantic" ? semanticGesture ? "LIVE" : "READY" : hasLivePath ? "LIVE" : "READY"}</span></div>
     {controlTarget === "camera" ? <div className="camera-motion-preview">
       <div
         className="camera-motion-frame"
@@ -1019,6 +1236,11 @@ function TrajectoryPreview({
         <span />
       </div>
       <small>{cameraMotion.panX > 0 ? "+" : ""}{cameraMotion.panX}px · {cameraMotion.panY > 0 ? "+" : ""}{cameraMotion.panY}px · {cameraMotion.zoom.toFixed(2)}× · {cameraMotion.roll > 0 ? "+" : ""}{cameraMotion.roll.toFixed(1)}°</small>
+    </div> : controlTarget === "semantic" ? <div className="semantic-live-preview">
+      <strong>{semanticGesture ? SEMANTIC_GESTURE_LABELS[semanticGesture.id] : "Waiting for a gesture"}</strong>
+      <output>{semanticGesture ? `${semanticGesture.intensity}%` : "0%"}</output>
+      <div className="semantic-strength-meter"><span style={{ width: `${semanticGesture?.intensity ?? 0}%` }} /></div>
+      <small>{semanticGesture ? `Prompt strength ${semanticGesture.intensity}%` : "Show an open palm, pinch, or fist to set the prompt."}</small>
     </div> : <div className="trajectory-canvas">
         <svg viewBox="0 0 180 120" aria-label="Input and mapped motion trajectory">
           <path className="trajectory-grid" d="M20 15V105M60 15V105M100 15V105M140 15V105M20 25H160M20 65H160M20 105H160" />
@@ -1034,6 +1256,42 @@ function TrajectoryPreview({
         <div className="trajectory-legend"><span>Left</span><span>Right</span></div>
       </div>}
   </aside>;
+}
+
+function SemanticGestureControls({
+  observation,
+  confirmedObservation,
+  prompts,
+  onConfirm,
+}: {
+  observation: SemanticGestureObservation;
+  confirmedObservation: SemanticGestureObservation;
+  prompts: SemanticPrompts;
+  onConfirm: () => void;
+}) {
+  return <section className="semantic-gesture-controls">
+    <h2><span>3</span> GESTURE SEMANTICS</h2>
+    <div className="semantic-gesture-cards">
+      {(Object.keys(SEMANTIC_GESTURE_LABELS) as SemanticGestureId[]).map((id) => {
+        const intensity = observation?.id === id ? observation.intensity : 0;
+        return <article className={`semantic-gesture-card${observation?.id === id ? " active" : ""}${confirmedObservation?.id === id ? " confirmed" : ""}`} key={id}>
+        <div><strong>{SEMANTIC_GESTURE_LABELS[id]}</strong><output>{observation?.id === id ? `${observation.intensity}%` : "0%"}</output></div>
+        <p>{prompts[id]}</p>
+        <div className="semantic-strength-meter" aria-label={`${SEMANTIC_GESTURE_LABELS[id]} strength ${intensity}%`}>
+          <span style={{ width: `${intensity}%` }} />
+        </div>
+      </article>;
+      })}
+    </div>
+    <div className={`semantic-confirmation${confirmedObservation ? " confirmed" : ""}`}>
+      <div>
+        <strong>{confirmedObservation ? `Confirmed: ${SEMANTIC_GESTURE_LABELS[confirmedObservation.id]}` : observation ? `${SEMANTIC_GESTURE_LABELS[observation.id]} ready` : "No gesture ready"}</strong>
+        <span>{confirmedObservation ? `${confirmedObservation.intensity}% locked` : observation ? `${observation.intensity}% detected` : "Show one gesture to the camera."}</span>
+      </div>
+      <button className="primary" type="button" disabled={!observation} onClick={onConfirm}>{confirmedObservation ? "Update Confirmation" : "Confirm Gesture"}</button>
+    </div>
+    <p className="semantic-gesture-hint">Only the confirmed gesture and strength are used for the next generation.</p>
+  </section>;
 }
 
 function CameraMotionControls({
@@ -1087,17 +1345,21 @@ function ReferencePathPreview({
   referencePreviewUrl,
   gestureTracks,
   motionMapUrl,
+  title = "MOTION MAP",
+  showTracks = true,
 }: {
   referencePreviewUrl?: string;
   gestureTracks: GestureTracks;
   motionMapUrl?: string;
+  title?: string;
+  showTracks?: boolean;
 }) {
   return <section className="reference-path-panel">
-    <h2><span>4</span> MOTION MAP</h2>
+    <h2><span>4</span> {title}</h2>
     <div className="reference-path-canvas">
       {motionMapUrl ? <video className="reference-path-video" src={motionMapUrl} muted autoPlay loop playsInline preload="metadata" /> : <>
         {referencePreviewUrl ? <img src={referencePreviewUrl} alt="Reference with trajectory overlay" /> : <div className="reference-path-empty"><Icon name="camera" /></div>}
-        <svg className="reference-path-overlay" viewBox={`0 0 ${STAGE_VIEWBOX_WIDTH} ${STAGE_VIEWBOX_HEIGHT}`} aria-hidden="true">
+        {showTracks && <svg className="reference-path-overlay" viewBox={`0 0 ${STAGE_VIEWBOX_WIDTH} ${STAGE_VIEWBOX_HEIGHT}`} aria-hidden="true">
           {gestureTracks.left?.map((track, index) => {
             const path = gesturePointsToPath(track);
             return path ? <path key={`left-${index}`} className="left-hand-path" d={path} /> : null;
@@ -1108,7 +1370,7 @@ function ReferencePathPreview({
           })}
           {gestureTracks.left?.map((track, index) => track.length >= 2 ? <g key={`left-nodes-${index}`}><circle className="left-hand-node" cx={track[0].x * STAGE_VIEWBOX_WIDTH} cy={track[0].y * STAGE_VIEWBOX_HEIGHT} r="8" /><circle className="left-hand-node" cx={track[track.length - 1].x * STAGE_VIEWBOX_WIDTH} cy={track[track.length - 1].y * STAGE_VIEWBOX_HEIGHT} r="8" /></g> : null)}
           {gestureTracks.right?.map((track, index) => track.length >= 2 ? <g key={`right-nodes-${index}`}><circle className="right-hand-node" cx={track[0].x * STAGE_VIEWBOX_WIDTH} cy={track[0].y * STAGE_VIEWBOX_HEIGHT} r="8" /><circle className="right-hand-node" cx={track[track.length - 1].x * STAGE_VIEWBOX_WIDTH} cy={track[track.length - 1].y * STAGE_VIEWBOX_HEIGHT} r="8" /></g> : null)}
-        </svg>
+        </svg>}
       </>}
     </div>
   </section>;
@@ -1119,7 +1381,7 @@ function VersionPreview({ version }: { version: MotionVersion }) {
   const showOutput = isDisplayableOutput(previewUrl);
   return <div className="version-preview" aria-label={`${version.title} preview`}>
     {showOutput && (imageOutput ? <img src={previewUrl} alt={`${version.title} preview`} /> : <video src={previewUrl} muted autoPlay loop playsInline preload="metadata" />)}
-    <span>{isMotionMapPreview ? "Motion map" : version.sourceType === "initial" ? "Initial motion" : version.sourceType === "text_edit" ? "Text edit" : "Motion edit"}</span>
+    <span>{isMotionMapPreview ? "Motion map" : sourceTypeLabel(version.sourceType)}</span>
     {!showOutput && <div className="version-empty-preview" />}
   </div>;
 }
@@ -1136,7 +1398,7 @@ function VersionPreviewDialog({
   return <div className="version-preview-backdrop" role="dialog" aria-modal="true" aria-labelledby="version-preview-title">
     <div className="version-preview-dialog">
       <div className="version-preview-dialog-heading">
-        <div><h2 id="version-preview-title">{version.title}</h2><p>{version.sourceType === "initial" ? "Initial Motion" : version.sourceType === "text_edit" ? "Text Edit" : "Motion Edit"}</p></div>
+        <div><h2 id="version-preview-title">{version.title}</h2><p>{sourceTypeLabel(version.sourceType)}</p></div>
         <button className="version-preview-dialog-close" type="button" aria-label="Close preview" onClick={onClose}>Close</button>
       </div>
       <div className="version-preview-player">
@@ -1145,6 +1407,74 @@ function VersionPreviewDialog({
           : <video src={version.outputUrl} controls autoPlay muted playsInline preload="metadata" />
           : <div className="version-empty-preview" />}
       </div>
+    </div>
+  </div>;
+}
+
+function WorkPreviewDialog({
+  work,
+  onClose,
+  onDownload,
+}: {
+  work: MotionWork;
+  onClose: () => void;
+  onDownload: (work: MotionWork) => void;
+}) {
+  return <div className="version-preview-backdrop" role="dialog" aria-modal="true" aria-labelledby="work-preview-title">
+    <div className="version-preview-dialog">
+      <div className="version-preview-dialog-heading">
+        <div><h2 id="work-preview-title">{work.title}</h2><p>Work · {formatTime(work.duration)}</p></div>
+        <div className="version-preview-dialog-actions"><button type="button" onClick={() => onDownload(work)}>Download</button><button className="version-preview-dialog-close" type="button" onClick={onClose}>Close</button></div>
+      </div>
+      <div className="version-preview-player"><video src={work.outputUrl} controls autoPlay muted playsInline preload="metadata" /></div>
+    </div>
+  </div>;
+}
+
+function WorkEditorDialog({
+  versions,
+  clips,
+  title,
+  busy,
+  error,
+  onTitleChange,
+  onUpdateClip,
+  onMoveClip,
+  onRemoveClip,
+  onCancel,
+  onCreate,
+}: {
+  versions: MotionVersion[];
+  clips: WorkClipInput[];
+  title: string;
+  busy: boolean;
+  error: string;
+  onTitleChange: (value: string) => void;
+  onUpdateClip: (index: number, key: "start" | "end", value: number) => void;
+  onMoveClip: (index: number, direction: -1 | 1) => void;
+  onRemoveClip: (versionId: string) => void;
+  onCancel: () => void;
+  onCreate: () => void;
+}) {
+  const versionsById = useMemo(() => new Map(versions.map((version) => [version.id, version])), [versions]);
+  return <div className="work-editor-backdrop" role="dialog" aria-modal="true" aria-labelledby="work-editor-title">
+    <div className="work-editor-dialog">
+      <div className="work-editor-heading"><div><h2 id="work-editor-title">Create Work</h2><p>Arrange clips and adjust their duration before combining them into one video.</p></div><button type="button" onClick={onCancel}>Cancel</button></div>
+      <label className="work-title-field"><span>Work title</span><input value={title} maxLength={80} onChange={(event) => onTitleChange(event.target.value)} placeholder="Untitled Work" /></label>
+      <div className="work-clip-list">
+        {clips.map((clip, index) => {
+          const version = versionsById.get(clip.versionId);
+          const sourceDuration = Math.max(0.1, Number(version?.duration) || clip.end || TOTAL_DURATION);
+          return <article className="work-clip-row" key={clip.versionId}>
+            <div className="work-clip-order">{index + 1}</div>
+            <div className="work-clip-copy"><strong>{version?.title ?? "Unavailable version"}</strong><small>{version ? `${formatTime(clip.start)} – ${formatTime(clip.end)}` : "This version is no longer available"}</small></div>
+            <div className="work-clip-time"><label><span>Start</span><input type="number" min="0" max={Math.max(0, sourceDuration - 0.1)} step="0.1" value={clip.start} onChange={(event) => onUpdateClip(index, "start", Number(event.target.value))} /></label><label><span>End</span><input type="number" min="0.1" max={sourceDuration} step="0.1" value={clip.end} onChange={(event) => onUpdateClip(index, "end", Number(event.target.value))} /></label></div>
+            <div className="work-clip-actions"><button type="button" aria-label="Move clip earlier" disabled={index === 0} onClick={() => onMoveClip(index, -1)}>↑</button><button type="button" aria-label="Move clip later" disabled={index === clips.length - 1} onClick={() => onMoveClip(index, 1)}>↓</button><button type="button" aria-label="Remove clip" onClick={() => onRemoveClip(clip.versionId)}>Remove</button></div>
+          </article>;
+        })}
+      </div>
+      {error && <div className="frame-picker-error">{error}</div>}
+      <div className="work-editor-footer"><span>{clips.length} clips</span><div><button type="button" onClick={onCancel}>Cancel</button><button type="button" className="primary" disabled={!clips.length || busy} onClick={onCreate}>{busy ? "Generating…" : "Generate Work"}</button></div></div>
     </div>
   </div>;
 }
@@ -1164,6 +1494,7 @@ function MotionFramePicker({
   const [selectedFrameUrl, setSelectedFrameUrl] = useState("");
   const [frameChoices, setFrameChoices] = useState<FrameChoice[]>([]);
   const [loadingFrames, setLoadingFrames] = useState(false);
+  const [frameError, setFrameError] = useState("");
   const [capturing, setCapturing] = useState(false);
   const selectedVersion = availableVersions.find((version) => version.id === selectedVersionId) ?? availableVersions[0];
   const activeFrameChoice = frameChoices.find((choice) => Math.abs(choice.time - frameTime) < 0.0001) ?? frameChoices[0] ?? null;
@@ -1177,6 +1508,7 @@ function MotionFramePicker({
     let cancelled = false;
     setLoadingFrames(true);
     setFrameChoices([]);
+    setFrameError("");
     setSelectedFrameUrl("");
     setFrameTime(0);
     void api.getVersionFrames(selectedVersion.id).then((response) => {
@@ -1206,8 +1538,11 @@ function MotionFramePicker({
           }
         }
       })();
-    }).catch(() => {
-      if (!cancelled) setFrameChoices([]);
+    }).catch((error) => {
+      if (!cancelled) {
+        setFrameChoices([]);
+        setFrameError(error instanceof Error ? error.message : "Could not extract frames from this video.");
+      }
     }).finally(() => {
       if (!cancelled) setLoadingFrames(false);
     });
@@ -1217,6 +1552,11 @@ function MotionFramePicker({
   const selectExactFrame = (choice: FrameChoice) => {
     setFrameTime(choice.time);
     setSelectedFrameUrl(choice.url);
+  };
+
+  const handleFrameIndexChange = (event: { currentTarget: HTMLInputElement }) => {
+    const choice = frameChoices[Number(event.currentTarget.value) - 1];
+    if (choice) selectExactFrame(choice);
   };
 
   const captureFrame = async () => {
@@ -1261,8 +1601,9 @@ function MotionFramePicker({
             </div>
             <label className="frame-time-control">
               <span>{loadingFrames ? "Loading" : formatTime(frameTime)}</span>
-              <input type="range" min="1" max={Math.max(1, frameChoices.length)} step="1" value={activeFrameChoice?.index ?? 1} onChange={(event) => { const choice = frameChoices[Number(event.target.value) - 1]; if (choice) selectExactFrame(choice); }} />
+              <input type="range" min="1" max={Math.max(1, frameChoices.length)} step="1" value={activeFrameChoice?.index ?? 1} onInput={handleFrameIndexChange} onChange={handleFrameIndexChange} />
             </label>
+            {frameError && <p className="frame-picker-error">{frameError}</p>}
           </div>
         </div>
         <div className="frame-picker-actions">
@@ -1418,11 +1759,13 @@ function App() {
   const [motionReferencePreviewUrl, setMotionReferencePreviewUrl] = useState("");
   const [motionReferenceSourceVersionId, setMotionReferenceSourceVersionId] = useState("");
   const [motionInputPendingGeneration, setMotionInputPendingGeneration] = useState(false);
+  const [semanticInputPendingGeneration, setSemanticInputPendingGeneration] = useState(false);
   const [uploading, setUploading] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [lastMode, setLastMode] = useState<JobMode>("initial");
   const [activeJobId, setActiveJobId] = useState<string | null>(null);
-  const [jobError, setJobError] = useState<{ code: string; message: string } | null>(null);
+  const [jobErrors, setJobErrors] = useState<Partial<Record<JobMode, { code: string; message: string }>>>({});
+  const [generationToast, setGenerationToast] = useState<{ page: Page; message: string } | null>(null);
   const [toast, setToast] = useState("");
   const [seedanceApiKey, setSeedanceApiKey] = useState(() => localStorage.getItem(SEEDANCE_API_KEY_STORAGE) ?? "");
   const [seedanceModel, setSeedanceModel] = useState(() => localStorage.getItem(SEEDANCE_MODEL_STORAGE) ?? DEFAULT_SEEDANCE_MODEL);
@@ -1445,17 +1788,24 @@ function App() {
   const [createPreviewVersionId, setCreatePreviewVersionId] = useState("");
   const [textResultVersionId, setTextResultVersionId] = useState("");
   const [motionResultVersionId, setMotionResultVersionId] = useState("");
+  const [semanticResultVersionId, setSemanticResultVersionId] = useState("");
   const [versionSegments, setVersionSegments] = useState<Record<string, SelectedSegment>>(() => {
     try { return JSON.parse(sessionStorage.getItem("motionlab-version-segments") ?? "{}") as Record<string, SelectedSegment>; }
     catch { return {}; }
   });
-  const [textResultReady, setTextResultReady] = useState(false);
   const [textVersionPickerOpen, setTextVersionPickerOpen] = useState(false);
   const [textVersionPickerDismissed, setTextVersionPickerDismissed] = useState(false);
   const [textReferenceVersionId, setTextReferenceVersionId] = useState("");
   const [targetId, setTargetId] = useState("paper");
   const [trackingMode, setTrackingMode] = useState<HandTrackingMode>("left");
   const [motionControlTarget, setMotionControlTarget] = useState<MotionControlTarget>("object");
+  const [semanticGestureObservation, setSemanticGestureObservation] = useState<SemanticGestureObservation>(null);
+  const [confirmedSemanticGesture, setConfirmedSemanticGesture] = useState<SemanticGestureObservation>(null);
+  const [semanticPrompts, setSemanticPrompts] = useState<SemanticPrompts>(() => ({
+    open_palm: localStorage.getItem(GESTURE_SEMANTIC_OPEN_PALM_PROMPT_STORAGE)?.trim() || DEFAULT_SEMANTIC_PROMPTS.open_palm,
+    pinch: localStorage.getItem(GESTURE_SEMANTIC_PINCH_PROMPT_STORAGE)?.trim() || DEFAULT_SEMANTIC_PROMPTS.pinch,
+    fist: localStorage.getItem(GESTURE_SEMANTIC_FIST_PROMPT_STORAGE)?.trim() || DEFAULT_SEMANTIC_PROMPTS.fist,
+  }));
   const [motionProperty, setMotionProperty] = useState("position");
   const [drawnGestureTracks, setDrawnGestureTracks] = useState<GestureTracks>({});
   const [cameraMotion, setCameraMotion] = useState<CameraMotionData>({ ...DEFAULT_CAMERA_MOTION });
@@ -1464,6 +1814,14 @@ function App() {
   const [archivedVersions, setArchivedVersions] = useState<MotionVersion[]>([]);
   const [archivedVersionsOpen, setArchivedVersionsOpen] = useState(false);
   const [previewDialogVersionId, setPreviewDialogVersionId] = useState("");
+  const [works, setWorks] = useState<MotionWork[]>([]);
+  const [selectedVersionIds, setSelectedVersionIds] = useState<string[]>([]);
+  const [workEditorOpen, setWorkEditorOpen] = useState(false);
+  const [workTitle, setWorkTitle] = useState("Untitled Work");
+  const [workClips, setWorkClips] = useState<WorkClipInput[]>([]);
+  const [workBusy, setWorkBusy] = useState(false);
+  const [workError, setWorkError] = useState("");
+  const [previewDialogWorkId, setPreviewDialogWorkId] = useState("");
   const smoothing = 40;
   const sensitivity = 55;
   const { versions, refresh: refreshVersions } = useProjectVersions(session?.project.id);
@@ -1471,37 +1829,54 @@ function App() {
   const detectedSubjects = subjectsByReference[reference];
   const selectedTarget = detectedSubjects.find((subject) => subject.id === targetId) ?? detectedSubjects[1];
   const currentVersion = versions.find((version) => version.id === activeVersion);
-  const createPreviewVersion = versions.find((version) => version.id === createPreviewVersionId)
-    ?? versions.find((version) => version.sourceType === "initial" && isDisplayableOutput(version.outputUrl));
+  const createPreviewVersion = versions.find((version) => version.id === createPreviewVersionId && version.sourceType === "initial") ?? null;
   const textResultVersion = versions.find((version) => version.id === textResultVersionId);
   const motionResultVersion = versions.find((version) => version.id === motionResultVersionId);
+  const semanticResultVersion = versions.find((version) => version.id === semanticResultVersionId && version.sourceType === "gesture_semantic") ?? null;
   const previewDialogVersion = versions.find((version) => version.id === previewDialogVersionId) ?? archivedVersions.find((version) => version.id === previewDialogVersionId);
+  const previewDialogWork = works.find((work) => work.id === previewDialogWorkId);
   const createPreviewHasOutput = isDisplayableOutput(createPreviewVersion?.outputUrl);
   const textReferenceVersion = versions.find((version) => version.id === textReferenceVersionId && isSeedanceReferenceVideoCompatible(version));
-  const textPreviewVersion = textResultReady ? textResultVersion : textReferenceVersion;
+  const textPreviewVersion = textResultVersion ?? textReferenceVersion;
   const textPreviewHasOutput = isDisplayableOutput(textPreviewVersion?.outputUrl);
   const refreshArchivedVersions = useCallback(async () => {
     if (!session?.project.id) return;
     setArchivedVersions((await api.getArchivedVersions(session.project.id)).versions);
   }, [session]);
+  const refreshWorks = useCallback(async () => {
+    if (!session?.project.id) return;
+    setWorks((await api.getProjectWorks(session.project.id)).works);
+  }, [session?.project.id]);
   const navigate = useCallback((nextPage: Page) => {
     const nextPath = pathForPage(nextPage);
     if (window.location.pathname !== nextPath) window.history.pushState({}, "", nextPath);
+    setPlaying(false);
+    setTime(0);
+    setMediaDuration(TOTAL_DURATION);
     if (nextPage === "text") {
-      setTextResultReady(false);
       setTextVersionPickerDismissed(false);
     }
     setPage(nextPage);
-  }, [setPage, setTextResultReady, setTextVersionPickerDismissed]);
+  }, [setMediaDuration, setPage, setPlaying, setTextVersionPickerDismissed, setTime]);
 
   useEffect(() => {
     if (window.location.pathname === "/") window.history.replaceState({}, "", "/create");
-    const onPopState = () => setPage(pageFromPath(window.location.pathname));
+    const onPopState = () => {
+      setPlaying(false);
+      setTime(0);
+      setMediaDuration(TOTAL_DURATION);
+      const nextPage = pageFromPath(window.location.pathname);
+      if (nextPage === "text") {
+        setTextVersionPickerDismissed(false);
+      }
+      setPage(nextPage);
+    };
     window.addEventListener("popstate", onPopState);
     return () => window.removeEventListener("popstate", onPopState);
   }, []);
   useEffect(() => { if (segment) sessionStorage.setItem("motionlab-selected-segment", JSON.stringify(segment)); else sessionStorage.removeItem("motionlab-selected-segment"); }, [segment]);
   useEffect(() => { sessionStorage.setItem("motionlab-version-segments", JSON.stringify(versionSegments)); }, [versionSegments]);
+  useEffect(() => { void refreshWorks(); }, [refreshWorks]);
   useEffect(() => () => { if (referencePreviewUrl) URL.revokeObjectURL(referencePreviewUrl); }, [referencePreviewUrl]);
   useEffect(() => () => { if (motionReferencePreviewUrl) URL.revokeObjectURL(motionReferencePreviewUrl); }, [motionReferencePreviewUrl]);
   useEffect(() => () => { if (cropDraft?.url) URL.revokeObjectURL(cropDraft.url); }, [cropDraft?.url]);
@@ -1513,8 +1888,9 @@ function App() {
   }, [page, textVersionPickerDismissed, versions]);
   useEffect(() => {
     setMediaDuration(TOTAL_DURATION);
-  }, [createPreviewVersionId, motionReferencePreviewUrl, motionResultVersionId, page, textPreviewVersion?.id]);
+  }, [createPreviewVersionId, motionReferencePreviewUrl, motionResultVersionId, semanticResultVersionId, page, textPreviewVersion?.id]);
   useEffect(() => { if (!toast) return undefined; const id = window.setTimeout(() => setToast(""), 2400); return () => window.clearTimeout(id); }, [toast]);
+  useEffect(() => { if (!generationToast) return undefined; const id = window.setTimeout(() => setGenerationToast(null), 2400); return () => window.clearTimeout(id); }, [generationToast]);
   useEffect(() => { if (page === "settings") void refreshArchivedVersions(); }, [page, refreshArchivedVersions]);
   useEffect(() => {
     if (workflowWidth * workflowHeight >= 409600) return;
@@ -1525,31 +1901,50 @@ function App() {
   }, [workflowHeight, workflowWidth]);
 
   const onJobSettled = useCallback((result: GetJobResponse) => {
+    const resultPage = pageForJobMode(result.job.mode);
     if (result.job.status === "SUCCEEDED") {
       if (result.version) {
         void refreshVersions().then(() => setActiveVersion(result.version!.id));
         if (result.job.mode === "initial") setCreatePreviewVersionId(result.version.id);
         if (result.job.mode === "text_edit") setTextResultVersionId(result.version.id);
         if (result.job.mode === "motion_edit") setMotionResultVersionId(result.version.id);
+        if (result.job.mode === "gesture_semantic") setSemanticResultVersionId(result.version.id);
         const associatedSegment = result.job.mode === "initial"
           ? { start: 0, end: TOTAL_DURATION, duration: TOTAL_DURATION }
           : segment ?? { start: 0, end: TOTAL_DURATION, duration: TOTAL_DURATION };
         setVersionSegments((current) => ({ ...current, [result.version!.id]: associatedSegment }));
       }
-      setPlaying(true);
-      if (result.job.mode === "text_edit") setTextResultReady(true);
       if (result.job.mode === "motion_edit") {
         setMotionInputPendingGeneration(false);
-        setToast("Motion generated");
+        if (page === resultPage) setGenerationToast({ page: resultPage, message: "Motion generated" });
+      } else if (result.job.mode === "gesture_semantic") {
+        setSemanticInputPendingGeneration(false);
+        setConfirmedSemanticGesture(null);
+        setSemanticGestureObservation(null);
+        if (page === resultPage) setGenerationToast({ page: resultPage, message: "Gesture semantics generated" });
       }
-      else setToast("Generation completed");
-    } else if (result.job.status === "FAILED") setJobError({ code: result.job.error?.code ?? "GENERATION_FAILED", message: result.job.error?.message ?? "Generation failed." });
-    else if (result.job.status === "CANCELLED") setToast("Generation cancelled");
-  }, [refreshVersions, segment, setActiveVersion, setCreatePreviewVersionId, setJobError, setMotionInputPendingGeneration, setMotionResultVersionId, setPlaying, setTextResultReady, setTextResultVersionId, setToast, setVersionSegments]);
+      else if (page === resultPage) setGenerationToast({ page: resultPage, message: "Generation completed" });
+    } else if (result.job.status === "FAILED") {
+      if (result.job.mode === "motion_edit") setMotionInputPendingGeneration(false);
+      if (result.job.mode === "gesture_semantic") setSemanticInputPendingGeneration(false);
+      setJobErrors((current) => ({
+        ...current,
+        [result.job.mode]: {
+          code: result.job.error?.code ?? "GENERATION_FAILED",
+          message: result.job.error?.message ?? "Generation failed.",
+        },
+      }));
+    } else if (result.job.status === "CANCELLED" && page === resultPage) {
+      if (result.job.mode === "motion_edit") setMotionInputPendingGeneration(false);
+      if (result.job.mode === "gesture_semantic") setSemanticInputPendingGeneration(false);
+      setGenerationToast({ page: resultPage, message: "Generation cancelled" });
+    }
+    setActiveJobId((current) => current === result.job.id ? null : current);
+  }, [page, refreshVersions, segment, setActiveVersion, setConfirmedSemanticGesture, setCreatePreviewVersionId, setGenerationToast, setJobErrors, setMotionInputPendingGeneration, setMotionResultVersionId, setSemanticGestureObservation, setSemanticInputPendingGeneration, setSemanticResultVersionId, setTextResultVersionId, setVersionSegments]);
   const { result: jobResult, connectionError } = useJobPolling(activeJobId, { onSettled: onJobSettled });
   const isTerminal = jobResult && ["SUCCEEDED", "FAILED", "CANCELLED"].includes(jobResult.job.status);
   const actualBusy = submitting || uploading || Boolean(activeJobId && (!jobResult || !isTerminal));
-  const statusLabel = jobResult ? JOB_STATUS_LABELS[jobResult.job.status] : "";
+  const statusLabel = jobResult?.job.id === activeJobId ? JOB_STATUS_LABELS[jobResult.job.status] : "";
 
   const gestureDraft = useMemo<GestureData>(() => {
     const draftDurationMs = Math.round((segment?.duration ?? TOTAL_DURATION) * 1000);
@@ -1566,54 +1961,70 @@ function App() {
   const submitGeneration = async (mode: JobMode) => {
     if (!session) return;
     const workflowPrompt = aiWorkflowPrompt.trim();
-    const brief = mode === "motion_edit" ? workflowPrompt : intent.trim();
-    if (!brief) { setToast(mode === "motion_edit" ? "Add a prompt in Setting first." : "请先填写动画意图。"); return; }
+    const semanticPrompt = confirmedSemanticGesture ? semanticPrompts[confirmedSemanticGesture.id].trim() : "";
+    const semanticBrief = confirmedSemanticGesture && semanticPrompt
+      ? `${semanticPrompt}\nConfirmed gesture: ${SEMANTIC_GESTURE_LABELS[confirmedSemanticGesture.id]}. Apply the effect at ${confirmedSemanticGesture.intensity}% strength. Keep the effect natural and do not display this instruction as text.`
+      : "";
+    const brief = mode === "motion_edit" ? workflowPrompt : mode === "gesture_semantic" ? semanticBrief : intent.trim();
+    if (!brief) { setToast(mode === "motion_edit" ? "Add a prompt in Setting first." : mode === "gesture_semantic" ? "Confirm the detected gesture and strength first." : "请先填写动画意图。"); return; }
     if (mode === "initial" && !pendingFile && !referenceAssetId) { setToast("Upload a reference image first."); return; }
-    if ((mode === "initial" || mode === "text_edit") && !seedanceApiKey.trim()) { setToast("Add Doubao Seedance API key in Setting first."); return; }
+    if ((mode === "initial" || mode === "text_edit" || mode === "gesture_semantic") && !seedanceApiKey.trim()) { setToast("Add Doubao Seedance API key in Setting first."); return; }
     if (mode === "text_edit" && !textReferenceVersion) { setToast("Choose a compatible reference video first."); setTextVersionPickerOpen(true); return; }
-    if (mode === "motion_edit" && !motionReferenceFile && !motionReferenceAssetId) { setToast("Choose a version frame first."); setMotionFramePickerOpen(true); return; }
+    if ((mode === "motion_edit" || mode === "gesture_semantic") && !motionReferenceFile && !motionReferenceAssetId) { setToast("Choose a version frame first."); setMotionFramePickerOpen(true); return; }
     if (mode === "motion_edit" && !gestureDraft.leftHand && !gestureDraft.rightHand && !gestureDraft.cameraMotion?.enabled) { setToast("Draw an object path or add camera motion first."); return; }
     if (mode === "motion_edit" && !aiWorkflowApiKey.trim()) { setToast("Add RunningHub API key in Setting first."); return; }
     const runningHubWorkflowId = normalizeRunningHubWorkflowId(aiWorkflowId) || DEFAULT_RUNNINGHUB_WORKFLOW_ID;
-    setJobError(null); setLastMode(mode); setSubmitting(true);
+    setJobErrors((current) => {
+      const next = { ...current };
+      delete next[mode];
+      return next;
+    });
+    setLastMode(mode);
+    setSubmitting(true);
     if (mode === "motion_edit") {
       setMotionInputPendingGeneration(true);
       setPlaying(false);
     }
+    if (mode === "gesture_semantic") {
+      setSemanticInputPendingGeneration(true);
+      setSemanticResultVersionId("");
+      setPlaying(false);
+    }
     const createGenerationJob = async (forceReferenceUpload = false) => {
       const textBaseVersionId = textReferenceVersion?.id;
-      const uploadFile = mode === "motion_edit" ? motionReferenceFile : pendingFile;
-      let assetId = forceReferenceUpload ? undefined : mode === "motion_edit" ? motionReferenceAssetId ?? undefined : referenceAssetId ?? undefined;
+      const frameBasedMode = mode === "motion_edit" || mode === "gesture_semantic";
+      const uploadFile = frameBasedMode ? motionReferenceFile : pendingFile;
+      let assetId = forceReferenceUpload ? undefined : frameBasedMode ? motionReferenceAssetId ?? undefined : referenceAssetId ?? undefined;
       if (uploadFile && !assetId) {
         setUploading(true);
         const uploaded = await api.uploadAsset(uploadFile, { projectId: session.project.id, assetType: "reference" });
         assetId = uploaded.asset.id;
-        if (mode === "motion_edit") setMotionReferenceAssetId(assetId);
+        if (frameBasedMode) setMotionReferenceAssetId(assetId);
         else { setReferenceAssetId(assetId); setUploadedFileName(uploaded.asset.originalName); }
       }
       return api.createJob({
         clientRequestId: createClientRequestId(), projectId: session.project.id, mode, brief,
-        instruction: mode === "initial" || mode === "motion_edit" ? "" : instruction,
+        instruction: mode === "initial" || mode === "motion_edit" || mode === "gesture_semantic" ? "" : instruction,
         negativePrompt: mode === "motion_edit" ? aiWorkflowNegativePrompt.trim() : undefined,
         referenceAssetId: assetId,
-        baseVersionId: mode === "initial" ? null : mode === "motion_edit" ? motionReferenceSourceVersionId || activeVersion || null : textBaseVersionId ?? null,
+        baseVersionId: mode === "initial" ? null : frameBasedMode ? motionReferenceSourceVersionId || activeVersion || null : textBaseVersionId ?? null,
         gesture: mode === "motion_edit" ? gestureDraft : undefined,
-        target: mode === "motion_edit" ? `${motionControlTarget}:${trackingMode}:index_tip:${selectedTarget.id}:${motionProperty}` : mode === "text_edit" ? selectedTarget.id : undefined,
+        target: mode === "motion_edit" ? `${motionControlTarget}:${trackingMode}:index_tip:${selectedTarget.id}:${motionProperty}` : mode === "gesture_semantic" && confirmedSemanticGesture ? `semantic:${confirmedSemanticGesture.id}:${confirmedSemanticGesture.side}:${confirmedSemanticGesture.intensity}` : mode === "text_edit" ? selectedTarget.id : undefined,
         settings: {
           seed: Math.floor(Math.random() * 2_147_483_647),
           steps: 20,
-          durationSeconds: mode === "initial" ? initialDuration : segment?.duration ?? initialDuration,
+          durationSeconds: mode === "initial" ? initialDuration : mode === "gesture_semantic" ? Math.max(4, Math.min(15, Math.round(segment?.duration ?? initialDuration))) : segment?.duration ?? initialDuration,
           width: workflowWidth,
           height: workflowHeight,
           frames: workflowFrames,
           frameRate: workflowFrameRate,
           workflowId: mode === "motion_edit" ? runningHubWorkflowId : undefined,
-          seedanceModel: mode === "initial" || mode === "text_edit" ? seedanceModel : undefined,
+          seedanceModel: mode === "initial" || mode === "text_edit" || mode === "gesture_semantic" ? seedanceModel : undefined,
         },
       });
     };
     const queueJob = (result: Awaited<ReturnType<typeof createGenerationJob>>) => {
-      setActiveJobId(result.job.id); setPlaying(false); setTime(segment?.start ?? 0); setToast("Generation queued");
+      setActiveJobId(result.job.id); setPlaying(false); setTime(segment?.start ?? 0); setGenerationToast({ page: pageForJobMode(mode), message: "Generation queued" });
     };
     try {
       queueJob(await createGenerationJob());
@@ -1622,11 +2033,19 @@ function App() {
         try {
           await api.startSession(session.participant.code);
           queueJob(await createGenerationJob(true));
-          setToast("Session restored. Generation queued");
+          setGenerationToast({ page: pageForJobMode(mode), message: "Session restored. Generation queued" });
         } catch (retryReason) {
-          setJobError({ code: "SUBMIT_FAILED", message: retryReason instanceof Error ? retryReason.message : "Could not submit generation." });
+          setJobErrors((current) => ({
+            ...current,
+            [mode]: { code: "SUBMIT_FAILED", message: retryReason instanceof Error ? retryReason.message : "Could not submit generation." },
+          }));
         }
-      } else setJobError({ code: "SUBMIT_FAILED", message: reason instanceof Error ? reason.message : "Could not submit generation." });
+      } else {
+        setJobErrors((current) => ({
+          ...current,
+          [mode]: { code: "SUBMIT_FAILED", message: reason instanceof Error ? reason.message : "Could not submit generation." },
+        }));
+      }
     }
     finally { setUploading(false); setSubmitting(false); }
   };
@@ -1791,6 +2210,11 @@ function App() {
     const nextHeight = heightForPresetWidth(nextWidth);
     const nextFrames = clampWholeNumber(workflowFrames, DEFAULT_WORKFLOW_FRAMES, 2, 241);
     const nextFrameRate = clampWholeNumber(workflowFrameRate, DEFAULT_WORKFLOW_FRAME_RATE, 1, 60);
+    const nextSemanticPrompts: SemanticPrompts = {
+      open_palm: semanticPrompts.open_palm.trim() || DEFAULT_SEMANTIC_PROMPTS.open_palm,
+      pinch: semanticPrompts.pinch.trim() || DEFAULT_SEMANTIC_PROMPTS.pinch,
+      fist: semanticPrompts.fist.trim() || DEFAULT_SEMANTIC_PROMPTS.fist,
+    };
     if (trimmedSeedanceKey) localStorage.setItem(SEEDANCE_API_KEY_STORAGE, trimmedSeedanceKey);
     else localStorage.removeItem(SEEDANCE_API_KEY_STORAGE);
     localStorage.setItem(SEEDANCE_MODEL_STORAGE, nextSeedanceModel);
@@ -1806,6 +2230,9 @@ function App() {
     localStorage.setItem(AI_WORKFLOW_HEIGHT_STORAGE, String(nextHeight));
     localStorage.setItem(AI_WORKFLOW_FRAMES_STORAGE, String(nextFrames));
     localStorage.setItem(AI_WORKFLOW_FRAME_RATE_STORAGE, String(nextFrameRate));
+    localStorage.setItem(GESTURE_SEMANTIC_OPEN_PALM_PROMPT_STORAGE, nextSemanticPrompts.open_palm);
+    localStorage.setItem(GESTURE_SEMANTIC_PINCH_PROMPT_STORAGE, nextSemanticPrompts.pinch);
+    localStorage.setItem(GESTURE_SEMANTIC_FIST_PROMPT_STORAGE, nextSemanticPrompts.fist);
     setSeedanceApiKey(trimmedSeedanceKey);
     setSeedanceModel(nextSeedanceModel);
     setAiWorkflowApiKey(trimmedKey);
@@ -1816,6 +2243,7 @@ function App() {
     setWorkflowHeight(nextHeight);
     setWorkflowFrames(nextFrames);
     setWorkflowFrameRate(nextFrameRate);
+    setSemanticPrompts(nextSemanticPrompts);
     setToast("Workflow settings saved");
   };
 
@@ -1827,8 +2255,12 @@ function App() {
     setShowApiKey(false);
     localStorage.removeItem(SEEDANCE_API_KEY_STORAGE);
     localStorage.removeItem(SEEDANCE_MODEL_STORAGE);
+    localStorage.removeItem(GESTURE_SEMANTIC_OPEN_PALM_PROMPT_STORAGE);
+    localStorage.removeItem(GESTURE_SEMANTIC_PINCH_PROMPT_STORAGE);
+    localStorage.removeItem(GESTURE_SEMANTIC_FIST_PROMPT_STORAGE);
     setSeedanceApiKey("");
     setSeedanceModel(DEFAULT_SEEDANCE_MODEL);
+    setSemanticPrompts(DEFAULT_SEMANTIC_PROMPTS);
     setShowSeedanceApiKey(false);
     setToast("API keys cleared");
   };
@@ -1842,6 +2274,7 @@ function App() {
     await api.archiveVersion(version.id);
     if (activeVersion === version.id) setActiveVersion("");
     if (textReferenceVersionId === version.id) setTextReferenceVersionId("");
+    setSelectedVersionIds((current) => current.filter((id) => id !== version.id));
     await refreshVersions();
     await refreshArchivedVersions();
     setToast("Version archived");
@@ -1854,6 +2287,61 @@ function App() {
     if (textReferenceVersionId === version.id) setTextReferenceVersionId("");
     await refreshArchivedVersions();
     setToast("Archived version deleted");
+  };
+
+  const versionDuration = (version: MotionVersion) => Math.max(0.1, Number(version.duration) || segmentForVersion(version).end || TOTAL_DURATION);
+  const selectedVersions = versions.filter((version) => selectedVersionIds.includes(version.id));
+  const toggleVersionSelection = (versionId: string) => setSelectedVersionIds((current) => current.includes(versionId) ? current.filter((id) => id !== versionId) : [...current, versionId]);
+  const openWorkEditor = () => {
+    const nextClips = selectedVersions.map((version) => ({ versionId: version.id, start: 0, end: Number(versionDuration(version).toFixed(2)) }));
+    if (!nextClips.length) return;
+    setWorkClips(nextClips);
+    setWorkTitle(`Work ${works.length + 1}`);
+    setWorkError("");
+    setWorkEditorOpen(true);
+  };
+  const updateWorkClip = (index: number, key: "start" | "end", rawValue: number) => {
+    setWorkClips((current) => current.map((clip, clipIndex) => {
+      if (clipIndex !== index) return clip;
+      const source = versions.find((version) => version.id === clip.versionId);
+      const maxDuration = source ? versionDuration(source) : Math.max(0.1, clip.end);
+      const value = Number.isFinite(rawValue) ? rawValue : key === "start" ? clip.start : clip.end;
+      if (key === "start") return { ...clip, start: Number(Math.max(0, Math.min(value, clip.end - 0.1)).toFixed(2)) };
+      return { ...clip, end: Number(Math.max(clip.start + 0.1, Math.min(value, maxDuration)).toFixed(2)) };
+    }));
+  };
+  const moveWorkClip = (index: number, direction: -1 | 1) => setWorkClips((current) => {
+    const destination = index + direction;
+    if (destination < 0 || destination >= current.length) return current;
+    const next = [...current];
+    [next[index], next[destination]] = [next[destination], next[index]];
+    return next;
+  });
+  const removeWorkClip = (versionId: string) => setWorkClips((current) => current.filter((clip) => clip.versionId !== versionId));
+  const createWork = async () => {
+    if (!session?.project.id || !workClips.length) return;
+    setWorkBusy(true);
+    setWorkError("");
+    try {
+      const { work } = await api.createWork({ projectId: session.project.id, title: workTitle.trim() || "Untitled Work", clips: workClips });
+      setWorks((current) => [work, ...current.filter((item) => item.id !== work.id)]);
+      setSelectedVersionIds([]);
+      setWorkEditorOpen(false);
+      setToast("Work generated");
+      navigate("works");
+    } catch (error) {
+      setWorkError(error instanceof ApiRequestError ? error.message : "Could not create the work. Please try again.");
+    } finally {
+      setWorkBusy(false);
+    }
+  };
+  const downloadWork = (work: MotionWork) => {
+    const anchor = document.createElement("a");
+    anchor.href = work.outputUrl;
+    anchor.download = work.fileName || `${work.title}.mp4`;
+    document.body.appendChild(anchor);
+    anchor.click();
+    anchor.remove();
   };
 
   const toggleFullscreen = (target: HTMLElement | null) => {
@@ -1878,10 +2366,17 @@ function App() {
   if (session === undefined) return <main className="session-gate"><div className="loading-session">Loading study…</div></main>;
   if (session === null) return <SessionGate onStart={startParticipantSession} error={sessionError} />;
 
-  const renderStatus = () => <>{statusLabel && actualBusy && <div className="job-status"><span>{statusLabel}</span><button onClick={() => activeJobId && void api.cancelJob(activeJobId)}>Cancel</button></div>}{connectionError && <div className="connection-warning">连接暂时不稳定，前端会继续重试任务状态。</div>}{jobError && <div className="job-error"><div><strong>{jobError.message}</strong><small>Error {jobError.code}</small></div><button onClick={() => setJobError(null)}>Dismiss</button></div>}</>;
+  const busyForMode = (mode: JobMode) => lastMode === mode && actualBusy;
+  const renderStatus = (mode: JobMode) => {
+    const modeError = jobErrors[mode];
+    return <>{lastMode === mode && statusLabel && actualBusy && <div className="job-status"><span>{statusLabel}</span><button onClick={() => activeJobId && void api.cancelJob(activeJobId)}>Cancel</button></div>}{lastMode === mode && connectionError && <div className="connection-warning">连接暂时不稳定，前端会继续重试任务状态。</div>}{modeError && <div className="job-error"><div><strong>{modeError.message}</strong><small>Error {modeError.code}</small></div><button onClick={() => setJobErrors((current) => { const next = { ...current }; delete next[mode]; return next; })}>Dismiss</button></div>}</>;
+  };
   const hasGeneratedOutput = createPreviewHasOutput;
   const motionGeneratedOutput = page === "motion" && !motionInputPendingGeneration && motionResultVersion?.sourceType === "motion_edit" && isDisplayableOutput(motionResultVersion.outputUrl);
-  const motionReferenceInputUrl = motionReferencePreviewUrl || referencePreviewUrl;
+  const semanticGeneratedOutput = page === "motion" && !semanticInputPendingGeneration && Boolean(semanticResultVersion && isDisplayableOutput(semanticResultVersion.outputUrl));
+  const activeMotionGeneratedOutput = motionControlTarget === "semantic" ? semanticGeneratedOutput : motionGeneratedOutput;
+  const activeMotionResultVersion = motionControlTarget === "semantic" ? semanticResultVersion : motionResultVersion;
+  const motionReferenceInputUrl = motionReferencePreviewUrl;
   const cropBoxStyle = cropDraft ? {
     left: `${cropDraft.cropX / cropDraft.naturalWidth * 100}%`,
     top: `${cropDraft.cropY / cropDraft.naturalHeight * 100}%`,
@@ -1903,7 +2398,7 @@ function App() {
             {referenceTab === "presets" && <div className="reference-thumbs">{referencePresets.map((preset) => <button key={preset.id} className={reference === preset.id ? "active" : ""} title={preset.label} onClick={() => { setReference(preset.id); setTargetId(subjectsByReference[preset.id][1].id); setMotionProperty("position"); }}><ReferenceArtwork variant={preset.id} compact /></button>)}</div>}
             <label className="replace-image"><input type="file" accept="image/png,image/jpeg,image/webp" onChange={(event) => { handleUpload(event.target.files?.[0]); event.currentTarget.value = ""; }} /><Icon name="export" /> {uploadedFileName ? "Replace Image" : "Upload Reference"}</label>
           </section>
-          <section className="panel initial-panel"><h2>INITIAL MOTION INTENT</h2><textarea aria-label="Initial motion intent" value={intent} onChange={(event) => setIntent(event.target.value)} /><label className="duration-picker"><span>Duration</span><input aria-label="Initial motion duration seconds" type="number" min="4" max="15" step="1" value={initialDuration} onChange={(event) => setInitialDuration(Math.max(4, Math.min(15, Math.round(Number(event.target.value) || 4))))} /></label><button className="primary wide" disabled={!intent.trim() || actualBusy} onClick={() => void submitGeneration("initial")}>{actualBusy && lastMode === "initial" ? "Generating…" : createPreviewHasOutput ? "Regenerate Motion" : "Generate Initial Motion"}</button>{renderStatus()}</section>
+          <section className="panel initial-panel"><h2>INITIAL MOTION INTENT</h2><textarea aria-label="Initial motion intent" value={intent} onChange={(event) => setIntent(event.target.value)} /><label className="duration-picker"><span>Duration</span><input aria-label="Initial motion duration seconds" type="number" min="4" max="15" step="1" value={initialDuration} onChange={(event) => setInitialDuration(Math.max(4, Math.min(15, Math.round(Number(event.target.value) || 4))))} /></label><button className="primary wide" disabled={!intent.trim() || busyForMode("initial")} onClick={() => void submitGeneration("initial")}>{busyForMode("initial") ? "Generating…" : createPreviewHasOutput ? "Regenerate Motion" : "Generate Initial Motion"}</button>{renderStatus("initial")}</section>
         </div>
         <div className="create-center">
           <section ref={createPreviewRef} className="panel preview-panel"><div className="panel-title-row"><h2>MOTION PREVIEW</h2></div><MotionStage referencePreviewUrl={referencePreviewUrl} mode="create" playing={playing} currentTime={time} onTimeChange={setTime} onDurationChange={handleMediaDurationChange} onPlayingChange={setPlaying} fitView={false} showPath={false} previewUrl={createPreviewVersion?.outputUrl} previewType={createPreviewVersion?.outputType} pending={!hasGeneratedOutput} />{hasGeneratedOutput && <PlaybackControls time={time} setTime={setTime} playing={playing} setPlaying={setPlaying} duration={mediaDuration} onFullscreen={() => toggleFullscreen(createPreviewRef.current)} />}<div className="tips-card create-tips"><Icon name="spark" /><div><strong>TIPS</strong><p>Keep prompts focused so generated versions are easier to compare.</p></div></div></section>
@@ -1912,8 +2407,8 @@ function App() {
       </div>}
 
       {page === "text" && <div className="edit-workspace text-workspace page-workspace">
-        <section ref={textPreviewRef} className="panel focused-preview"><div className="panel-title-row"><h2>PREVIEW</h2><div className="preview-toolbar"><button onClick={() => setTextVersionPickerOpen(true)}>Choose Version</button><span className="version-pill">{textPreviewHasOutput ? textResultReady ? "Edited Version" : "Reference Video" : "Empty"}</span></div></div><MotionStage referencePreviewUrl={undefined} mode="text" playing={playing} currentTime={time} segment={segment} onTimeChange={setTime} onDurationChange={handleMediaDurationChange} onPlayingChange={setPlaying} fitView={false} showPath={false} previewUrl={textPreviewVersion?.outputUrl} previewType={textPreviewVersion?.outputType} pending={!textPreviewHasOutput} />{textPreviewHasOutput && <PlaybackControls time={time} setTime={setTime} playing={playing} setPlaying={setPlaying} duration={mediaDuration} segment={segment} onFullscreen={() => toggleFullscreen(textPreviewRef.current)} />}</section>
-        <aside className="panel instruction-panel"><h2>TEXT INSTRUCTION</h2>{textReferenceVersion ? <div className="selected-reference-video"><VersionPreview version={textReferenceVersion} /><div><strong>{textReferenceVersion.title}</strong><small>Reference video for this text edit</small></div></div> : <button className="choose-reference-button" type="button" onClick={() => setTextVersionPickerOpen(true)}>Choose Reference Video</button>}<div className="textarea-wrap"><textarea aria-label="Text instruction" maxLength={500} value={instruction} onChange={(event) => setInstruction(event.target.value)} /><small>{instruction.length}/500</small></div>{renderStatus()}<div className="instruction-actions">{!textResultReady ? <button className="primary wide" disabled={!instruction.trim() || actualBusy || !textReferenceVersion} onClick={() => void submitGeneration("text_edit")}>{actualBusy && lastMode === "text_edit" ? "Generating…" : "Generate Text Edit"}</button> : <><button className="wide" disabled={actualBusy} onClick={() => { setTextResultReady(false); void submitGeneration("text_edit"); }}>Try Another Version</button><button className="primary wide" onClick={() => { setToast("Text edit applied"); navigate("create"); }}>Apply to Segment</button></>}</div></aside>
+        <section ref={textPreviewRef} className="panel focused-preview"><div className="panel-title-row"><h2>PREVIEW</h2><div className="preview-toolbar"><button onClick={() => setTextVersionPickerOpen(true)}>Choose Version</button><span className="version-pill">{textPreviewHasOutput ? textResultVersion ? "Edited Version" : "Reference Video" : "Empty"}</span></div></div><MotionStage referencePreviewUrl={undefined} mode="text" playing={playing} currentTime={time} segment={segment} onTimeChange={setTime} onDurationChange={handleMediaDurationChange} onPlayingChange={setPlaying} fitView={false} showPath={false} previewUrl={textPreviewVersion?.outputUrl} previewType={textPreviewVersion?.outputType} pending={!textPreviewHasOutput} />{textPreviewHasOutput && <PlaybackControls time={time} setTime={setTime} playing={playing} setPlaying={setPlaying} duration={mediaDuration} segment={segment} onFullscreen={() => toggleFullscreen(textPreviewRef.current)} />}</section>
+        <aside className="panel instruction-panel"><h2>TEXT INSTRUCTION</h2>{textReferenceVersion ? <div className="selected-reference-video"><VersionPreview version={textReferenceVersion} /><div><strong>{textReferenceVersion.title}</strong><small>Reference video for this text edit</small></div></div> : <button className="choose-reference-button" type="button" onClick={() => setTextVersionPickerOpen(true)}>Choose Reference Video</button>}<div className="textarea-wrap"><textarea aria-label="Text instruction" maxLength={500} value={instruction} onChange={(event) => setInstruction(event.target.value)} /><small>{instruction.length}/500</small></div>{renderStatus("text_edit")}<div className="instruction-actions"><button className="primary wide" disabled={!instruction.trim() || busyForMode("text_edit") || !textReferenceVersion} onClick={() => void submitGeneration("text_edit")}>{busyForMode("text_edit") ? "Generating…" : "Generate"}</button></div></aside>
       </div>}
 
       {page === "motion" && <div className="edit-workspace motion-workspace page-workspace">
@@ -1937,19 +2432,19 @@ function App() {
               onPlayingChange={setPlaying}
               fitView={false}
               showPath={showPath}
-              previewUrl={motionGeneratedOutput ? motionResultVersion?.outputUrl : undefined}
-              previewType={motionResultVersion?.outputType}
+              previewUrl={activeMotionGeneratedOutput ? activeMotionResultVersion?.outputUrl : undefined}
+              previewType={activeMotionResultVersion?.outputType}
               gestureTracks={drawnGestureTracks}
               trackedHands={trackedHands}
               selectedPath={selectedPath}
               onSelectPath={setSelectedPath}
               cameraMotion={cameraMotion}
-              pending={!motionGeneratedOutput && !motionReferenceInputUrl}
+              pending={!activeMotionGeneratedOutput && !motionReferenceInputUrl}
             />
           </div>
-          {motionGeneratedOutput && <PlaybackControls time={time} setTime={setTime} playing={playing} setPlaying={setPlaying} duration={mediaDuration} segment={segment} onFullscreen={() => toggleFullscreen(motionPreviewRef.current)} />}
-          <div className="path-actions"><button onClick={deleteSelectedPath} disabled={!selectedPath}>Delete Path</button></div>
-          {renderStatus()}
+          {activeMotionGeneratedOutput && <PlaybackControls time={time} setTime={setTime} playing={playing} setPlaying={setPlaying} duration={mediaDuration} segment={segment} onFullscreen={() => toggleFullscreen(motionPreviewRef.current)} />}
+          {motionControlTarget === "object" && <div className="path-actions"><button onClick={deleteSelectedPath} disabled={!selectedPath}>Delete Path</button></div>}
+          {renderStatus(motionControlTarget === "semantic" ? "gesture_semantic" : "motion_edit")}
         </section>
         <aside className="panel mapping-inspector">
           <section className="control-mode-section">
@@ -1960,12 +2455,18 @@ function App() {
                 setMotionControlTarget("camera");
                 setTrackingMode("both");
               }}>Camera Motion</button>
+              <button className={motionControlTarget === "semantic" ? "active" : ""} onClick={() => {
+                setMotionControlTarget("semantic");
+                setTrackingMode("left");
+                setSemanticGestureObservation(null);
+                setConfirmedSemanticGesture(null);
+              }}>Gesture Semantics</button>
             </div>
-            <div className="hand-mode-grid">{([
+            {motionControlTarget !== "semantic" && <div className="hand-mode-grid">{([
               ["left", "Left Hand"],
               ["right", "Right Hand"],
               ["both", "Both Hands"],
-            ] as Array<[HandTrackingMode, string]>).map(([mode, label]) => <button key={mode} className={trackingMode === mode ? "active" : ""} onClick={() => setTrackingMode(mode)}>{label}</button>)}</div>
+            ] as Array<[HandTrackingMode, string]>).map(([mode, label]) => <button key={mode} className={trackingMode === mode ? "active" : ""} onClick={() => setTrackingMode(mode)}>{label}</button>)}</div>}
           </section>
           <section className="capture-preview-panel">
             <h2><span>2</span> LIVE INPUT</h2>
@@ -1978,35 +2479,65 @@ function App() {
                 onGestureTracksChange={setDrawnGestureTracks}
                 onCameraMotionChange={setCameraMotion}
                 onTrackedHandsChange={setTrackedHands}
+                onSemanticGestureChange={setSemanticGestureObservation}
               />
-              <TrajectoryPreview controlTarget={motionControlTarget} gestureTracks={drawnGestureTracks} cameraMotion={cameraMotion} />
+              <TrajectoryPreview controlTarget={motionControlTarget} gestureTracks={drawnGestureTracks} cameraMotion={cameraMotion} semanticGesture={semanticGestureObservation} />
             </div>
           </section>
           {motionControlTarget === "object" ? <section>
             <h2><span>3</span> MOTION PROPERTY</h2>
             <select aria-label="Motion property" value={motionProperty} onChange={(event) => setMotionProperty(event.target.value)}>{propertyOptions[selectedTarget.type].map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}</select>
-          </section> : <section>
+          </section> : motionControlTarget === "camera" ? <section>
             <h2><span>3</span> CAMERA TRANSFORM</h2>
             <CameraMotionControls value={cameraMotion} onChange={setCameraMotion} />
-          </section>}
-          <ReferencePathPreview referencePreviewUrl={motionReferenceInputUrl} gestureTracks={drawnGestureTracks} motionMapUrl={motionGeneratedOutput ? motionResultVersion?.motionMapUrl ?? undefined : undefined} />
-          <div className="capture-actions"><button className="primary wide" disabled={actualBusy || !motionReferencePreviewUrl} onClick={() => void submitGeneration("motion_edit")}>{actualBusy ? "Generating…" : "Generate"}</button></div>
+          </section> : <SemanticGestureControls
+            observation={semanticGestureObservation}
+            confirmedObservation={confirmedSemanticGesture}
+            prompts={semanticPrompts}
+            onConfirm={() => {
+              if (!semanticGestureObservation) return;
+              setConfirmedSemanticGesture({ ...semanticGestureObservation });
+              setToast(`${SEMANTIC_GESTURE_LABELS[semanticGestureObservation.id]} confirmed at ${semanticGestureObservation.intensity}%`);
+            }}
+          />}
+          <ReferencePathPreview referencePreviewUrl={motionReferenceInputUrl} gestureTracks={drawnGestureTracks} title={motionControlTarget === "semantic" ? "SEMANTIC INPUT" : "MOTION MAP"} showTracks={motionControlTarget === "object"} motionMapUrl={motionControlTarget === "object" && motionGeneratedOutput ? motionResultVersion?.motionMapUrl ?? undefined : undefined} />
+          <div className="capture-actions"><button className="primary wide" disabled={busyForMode(motionControlTarget === "semantic" ? "gesture_semantic" : "motion_edit") || !motionReferencePreviewUrl || (motionControlTarget === "semantic" && !confirmedSemanticGesture)} onClick={() => void submitGeneration(motionControlTarget === "semantic" ? "gesture_semantic" : "motion_edit")}>{busyForMode(motionControlTarget === "semantic" ? "gesture_semantic" : "motion_edit") ? "Generating…" : "Generate"}</button></div>
         </aside>
       </div>}
 
       {page === "versions" && <section className="versions-workspace page-workspace">
-        <div className="versions-intro"><div><h2>VERSION WORKSPACE</h2><p>Preview each generated take, compare its source and apply it to the associated segment.</p></div><span>{versions.length} version{versions.length === 1 ? "" : "s"}</span></div>
+        <div className="versions-toolbar">
+          <span>{versions.length} version{versions.length === 1 ? "" : "s"}</span>
+          <div>
+            {selectedVersionIds.length > 0 && <small>{selectedVersionIds.length} selected</small>}
+            <button className="primary" type="button" disabled={!selectedVersionIds.length} onClick={openWorkEditor}>Create Work</button>
+          </div>
+        </div>
         {versions.length ? <div className="version-card-grid">{versions.map((version, index) => {
           const versionSegment = segmentForVersion(version);
           const isActive = version.id === activeVersion;
-          return <article className={`version-card ${isActive ? "active" : ""}`} key={version.id}>
+          const isSelected = selectedVersionIds.includes(version.id);
+          return <article className={`version-card ${isActive ? "active" : ""} ${isSelected ? "selected" : ""}`} key={version.id}>
+            <label className="version-select"><input type="checkbox" checked={isSelected} onChange={() => toggleVersionSelection(version.id)} /><span>Select for work</span></label>
             <VersionPreview version={version} />
-            <div className="version-card-heading"><span>V{versions.length - index}</span><div><strong>{version.title}</strong><small>{version.sourceType === "initial" ? "Initial Motion" : version.sourceType === "text_edit" ? "Text Edit" : "Motion Edit"}</small></div>{isActive && <em>Active</em>}</div>
+            <div className="version-card-heading"><span>V{versions.length - index}</span><div><strong>{version.title}</strong><small>{sourceTypeLabel(version.sourceType)}</small></div>{isActive && <em>Active</em>}</div>
             <div className="version-segment"><span>SEGMENT</span><strong>{formatTime(versionSegment.start)} – {formatTime(versionSegment.end)}</strong><small>{versionSegment.duration.toFixed(2)}s</small></div>
             <p className="version-description">{version.instruction || version.brief || "Generated motion take"}</p>
             <div className="version-card-actions"><button className="primary" onClick={() => setPreviewDialogVersionId(version.id)}>Preview</button><button onClick={() => void archiveVersion(version)}>Archive</button></div>
           </article>;
         })}</div> : <div className="empty-versions panel"><Icon name="versions" /><h2>No versions yet</h2><p>Generate an initial motion in Create to begin comparing versions.</p><button className="primary" onClick={() => navigate("create")}>Go to Create</button></div>}
+      </section>}
+
+      {page === "works" && <section className="works-workspace page-workspace">
+        <div className="works-toolbar">
+          <span>{works.length} work{works.length === 1 ? "" : "s"}</span>
+          <button type="button" onClick={() => navigate("versions")}>从版本中剪辑</button>
+        </div>
+        {works.length ? <div className="work-card-grid">{works.map((work) => <article className="work-card" key={work.id}>
+          <div className="work-preview"><video src={work.outputUrl} muted autoPlay loop playsInline preload="metadata" /></div>
+          <div className="work-card-heading"><span>Work</span><div><strong>{work.title}</strong><small>{work.clips.length} clips · {formatTime(work.duration)}</small></div></div>
+          <div className="work-card-actions"><button className="primary" type="button" onClick={() => setPreviewDialogWorkId(work.id)}>Preview</button><button type="button" onClick={() => downloadWork(work)}>Download</button></div>
+        </article>)}</div> : <div className="empty-versions panel"><Icon name="works" /><h2>No works yet</h2><p>Select multiple versions to arrange and combine them into a work.</p><button className="primary" type="button" onClick={() => navigate("versions")}>Go to Versions</button></div>}
       </section>}
 
       {page === "settings" && <section className="settings-workspace page-workspace">
@@ -2048,6 +2579,14 @@ function App() {
             <span>Negative Prompt</span>
             <textarea className="settings-prompt" aria-label="RunningHub Wan-Move negative prompt" value={aiWorkflowNegativePrompt} onChange={(event) => setAiWorkflowNegativePrompt(event.target.value)} placeholder="Describe what the video should avoid" />
           </label>
+          <section className="semantic-settings">
+            <h3>Gesture Semantics Prompts</h3>
+            <p>These prompts are used by Seedance when Gesture Semantics is selected in Motion Edit.</p>
+            {(Object.keys(SEMANTIC_GESTURE_LABELS) as SemanticGestureId[]).map((id) => <label className="settings-field" key={id}>
+              <span>{SEMANTIC_GESTURE_LABELS[id]}</span>
+              <textarea className="settings-prompt semantic-settings-prompt" aria-label={`${SEMANTIC_GESTURE_LABELS[id]} semantic prompt`} value={semanticPrompts[id]} onChange={(event) => setSemanticPrompts((current) => ({ ...current, [id]: event.target.value }))} />
+            </label>)}
+          </section>
           <div className="settings-number-grid">
             <label className="settings-field">
               <span>Height</span>
@@ -2085,7 +2624,7 @@ function App() {
               <VersionPreview version={version} />
               <div>
                 <strong>{version.title}</strong>
-                <small>{version.sourceType === "initial" ? "Initial Motion" : version.sourceType === "text_edit" ? "Text Edit" : "Motion Edit"}</small>
+                <small>{sourceTypeLabel(version.sourceType)}</small>
               </div>
               <div className="archived-actions"><button type="button" onClick={() => setPreviewDialogVersionId(version.id)}>Preview</button><button type="button" onClick={() => void deleteArchivedVersion(version)}>Delete</button></div>
             </article>) : <p className="archived-empty">No archived versions.</p>}
@@ -2142,9 +2681,16 @@ function App() {
         setActiveVersion("");
         setMotionResultVersionId("");
         setMotionInputPendingGeneration(true);
+        setSemanticResultVersionId("");
+        setSemanticInputPendingGeneration(true);
         setPlaying(false);
         setTime(segment?.start ?? 0);
-        setJobError(null);
+        setJobErrors((current) => {
+          const next = { ...current };
+          delete next.motion_edit;
+          delete next.gesture_semantic;
+          return next;
+        });
         setMotionFramePickerOpen(false);
         setToast("Motion input frame selected");
       }}
@@ -2160,18 +2706,36 @@ function App() {
         setTextReferenceVersionId(versionId);
         setActiveVersion(versionId);
         setTextResultVersionId("");
-        setTextResultReady(false);
         setPlaying(false);
         setTime(segment?.start ?? 0);
         setTextVersionPickerOpen(false);
         setTextVersionPickerDismissed(true);
       }}
     />}
+    {workEditorOpen && <WorkEditorDialog
+      versions={versions}
+      clips={workClips}
+      title={workTitle}
+      busy={workBusy}
+      error={workError}
+      onTitleChange={setWorkTitle}
+      onUpdateClip={updateWorkClip}
+      onMoveClip={moveWorkClip}
+      onRemoveClip={removeWorkClip}
+      onCancel={() => { if (!workBusy) setWorkEditorOpen(false); }}
+      onCreate={() => void createWork()}
+    />}
     {previewDialogVersion && <VersionPreviewDialog
       version={previewDialogVersion}
       onClose={() => setPreviewDialogVersionId("")}
     />}
+    {previewDialogWork && <WorkPreviewDialog
+      work={previewDialogWork}
+      onClose={() => setPreviewDialogWorkId("")}
+      onDownload={downloadWork}
+    />}
     {toast && <div className="toast" role="status">{toast}</div>}
+    {generationToast?.page === page && <div className="toast" role="status">{generationToast.message}</div>}
   </main>;
 }
 

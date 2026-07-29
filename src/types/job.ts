@@ -1,6 +1,6 @@
 import type { GestureData } from "./gesture";
 
-export type JobMode = "initial" | "text_edit" | "motion_edit" | "combined_edit";
+export type JobMode = "initial" | "text_edit" | "motion_edit" | "gesture_semantic" | "combined_edit";
 
 export type JobStatus =
   | "PENDING"
