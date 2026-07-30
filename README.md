@@ -98,6 +98,22 @@ npm run dev -- --host 127.0.0.1 --port 5174
 
 页面使用浏览器 History 路由，默认入口为 `/create`。Create 中的 Segment 与前端记录的版本片段关联会保存到 `sessionStorage`，Text Edit、Motion Edit 和 Versions 通过统一应用状态读取；Versions 与 Export 继续复用已有 API、版本 Hook 和项目 JSON 导出逻辑。
 
+## 临时公网演示
+
+先保持本地后端运行：
+
+```bash
+npm run dev:backend
+```
+
+再在另一个终端启动临时分享：
+
+```bash
+npm run share
+```
+
+命令会自动构建同域版本，并输出一个以 `trycloudflare.com/edit/motion` 结尾的公网地址。前端和 API 都通过这个入口访问，但后端进程与数据仍保留在本机。分享终端必须保持运行；按 `Ctrl+C` 后地址立即失效。该随机地址不带登录保护，仅适合临时 Demo，请只发给受信任的体验者。
+
 真实能力边界：
 
 - Create 和 Text Edit 使用 Doubao Seedance 2.0。Create 需要上传 Reference 图片；Text Edit 必须在 Create 成功生成真实视频后才能进入。

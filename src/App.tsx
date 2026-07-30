@@ -1240,7 +1240,7 @@ function TrajectoryPreview({
       <strong>{semanticGesture ? SEMANTIC_GESTURE_LABELS[semanticGesture.id] : "Waiting for a gesture"}</strong>
       <output>{semanticGesture ? `${semanticGesture.intensity}%` : "0%"}</output>
       <div className="semantic-strength-meter"><span style={{ width: `${semanticGesture?.intensity ?? 0}%` }} /></div>
-      <small>{semanticGesture ? `Prompt strength ${semanticGesture.intensity}%` : "Show an open palm, pinch, or fist to set the prompt."}</small>
+      <small>{semanticGesture ? `Gesture strength ${semanticGesture.intensity}%` : "Show an open palm, pinch, or fist to set the strength."}</small>
     </div> : <div className="trajectory-canvas">
         <svg viewBox="0 0 180 120" aria-label="Input and mapped motion trajectory">
           <path className="trajectory-grid" d="M20 15V105M60 15V105M100 15V105M140 15V105M20 25H160M20 65H160M20 105H160" />
@@ -1261,12 +1261,10 @@ function TrajectoryPreview({
 function SemanticGestureControls({
   observation,
   confirmedObservation,
-  prompts,
   onConfirm,
 }: {
   observation: SemanticGestureObservation;
   confirmedObservation: SemanticGestureObservation;
-  prompts: SemanticPrompts;
   onConfirm: () => void;
 }) {
   return <section className="semantic-gesture-controls">
@@ -1276,7 +1274,6 @@ function SemanticGestureControls({
         const intensity = observation?.id === id ? observation.intensity : 0;
         return <article className={`semantic-gesture-card${observation?.id === id ? " active" : ""}${confirmedObservation?.id === id ? " confirmed" : ""}`} key={id}>
         <div><strong>{SEMANTIC_GESTURE_LABELS[id]}</strong><output>{observation?.id === id ? `${observation.intensity}%` : "0%"}</output></div>
-        <p>{prompts[id]}</p>
         <div className="semantic-strength-meter" aria-label={`${SEMANTIC_GESTURE_LABELS[id]} strength ${intensity}%`}>
           <span style={{ width: `${intensity}%` }} />
         </div>
@@ -1347,12 +1344,14 @@ function ReferencePathPreview({
   motionMapUrl,
   title = "MOTION MAP",
   showTracks = true,
+  semanticHand,
 }: {
   referencePreviewUrl?: string;
   gestureTracks: GestureTracks;
   motionMapUrl?: string;
   title?: string;
   showTracks?: boolean;
+  semanticHand?: TrackedHand | null;
 }) {
   return <section className="reference-path-panel">
     <h2><span>4</span> {title}</h2>
@@ -1370,6 +1369,20 @@ function ReferencePathPreview({
           })}
           {gestureTracks.left?.map((track, index) => track.length >= 2 ? <g key={`left-nodes-${index}`}><circle className="left-hand-node" cx={track[0].x * STAGE_VIEWBOX_WIDTH} cy={track[0].y * STAGE_VIEWBOX_HEIGHT} r="8" /><circle className="left-hand-node" cx={track[track.length - 1].x * STAGE_VIEWBOX_WIDTH} cy={track[track.length - 1].y * STAGE_VIEWBOX_HEIGHT} r="8" /></g> : null)}
           {gestureTracks.right?.map((track, index) => track.length >= 2 ? <g key={`right-nodes-${index}`}><circle className="right-hand-node" cx={track[0].x * STAGE_VIEWBOX_WIDTH} cy={track[0].y * STAGE_VIEWBOX_HEIGHT} r="8" /><circle className="right-hand-node" cx={track[track.length - 1].x * STAGE_VIEWBOX_WIDTH} cy={track[track.length - 1].y * STAGE_VIEWBOX_HEIGHT} r="8" /></g> : null)}
+        </svg>}
+        {semanticHand && <svg className="semantic-hand-overlay" viewBox={`0 0 ${STAGE_VIEWBOX_WIDTH} ${STAGE_VIEWBOX_HEIGHT}`} aria-label="Last detected hand frozen over the reference image">
+          <g className={`semantic-frozen-hand ${semanticHand.side}-hand-skeleton`}>
+            <polygon points={[0, 5, 9, 13, 17].map((index) => {
+              const point = semanticHand.landmarks[index];
+              return point ? `${(1 - point.x) * STAGE_VIEWBOX_WIDTH},${point.y * STAGE_VIEWBOX_HEIGHT}` : "";
+            }).filter(Boolean).join(" ")} />
+            {handConnections.map(([fromIndex, toIndex]) => {
+              const from = semanticHand.landmarks[fromIndex];
+              const to = semanticHand.landmarks[toIndex];
+              return from && to ? <line key={`${fromIndex}-${toIndex}`} x1={(1 - from.x) * STAGE_VIEWBOX_WIDTH} y1={from.y * STAGE_VIEWBOX_HEIGHT} x2={(1 - to.x) * STAGE_VIEWBOX_WIDTH} y2={to.y * STAGE_VIEWBOX_HEIGHT} /> : null;
+            })}
+            {semanticHand.landmarks.map((point, index) => <circle key={index} cx={(1 - point.x) * STAGE_VIEWBOX_WIDTH} cy={point.y * STAGE_VIEWBOX_HEIGHT} r={index === 0 ? 6 : index === 4 || index === 8 ? 5 : 3.8} />)}
+          </g>
         </svg>}
       </>}
     </div>
@@ -1486,13 +1499,14 @@ function MotionFramePicker({
 }: {
   versions: MotionVersion[];
   onCancel: () => void;
-  onConfirm: (input: { file: File; previewUrl: string; versionId: string }) => void;
+  onConfirm: (input: { file: File; previewUrl?: string; versionId?: string }) => void;
 }) {
   const availableVersions = versions.filter((version) => isDisplayableOutput(version.outputUrl) && version.outputType === "video");
   const [selectedVersionId, setSelectedVersionId] = useState(availableVersions[0]?.id ?? "");
   const [frameTime, setFrameTime] = useState(0);
   const [selectedFrameUrl, setSelectedFrameUrl] = useState("");
   const [frameChoices, setFrameChoices] = useState<FrameChoice[]>([]);
+  const [uploadedReference, setUploadedReference] = useState<{ file: File; previewUrl: string } | null>(null);
   const [loadingFrames, setLoadingFrames] = useState(false);
   const [frameError, setFrameError] = useState("");
   const [capturing, setCapturing] = useState(false);
@@ -1559,6 +1573,37 @@ function MotionFramePicker({
     if (choice) selectExactFrame(choice);
   };
 
+  const clearUploadedReference = () => {
+    setUploadedReference((current) => {
+      if (current) URL.revokeObjectURL(current.previewUrl);
+      return null;
+    });
+  };
+
+  const handleReferenceUpload = (file?: File) => {
+    if (!file) return;
+    const allowedTypes = new Set(["image/png", "image/jpeg", "image/webp"]);
+    const maxMb = Number(import.meta.env.VITE_MAX_UPLOAD_SIZE_MB ?? 30);
+    if (!allowedTypes.has(file.type)) {
+      setFrameError("Reference images must be PNG, JPEG, or WebP.");
+      return;
+    }
+    if (file.size > maxMb * 1024 * 1024) {
+      setFrameError(`This image is larger than the ${maxMb} MB upload limit.`);
+      return;
+    }
+    const previewUrl = URL.createObjectURL(file);
+    setUploadedReference((current) => {
+      if (current) URL.revokeObjectURL(current.previewUrl);
+      return { file, previewUrl };
+    });
+    setFrameError("");
+  };
+
+  useEffect(() => () => {
+    if (uploadedReference) URL.revokeObjectURL(uploadedReference.previewUrl);
+  }, [uploadedReference]);
+
   const captureFrame = async () => {
     if (!selectedVersion || !activeFrameChoice || !selectedFrameUrl) return;
     setCapturing(true);
@@ -1575,45 +1620,67 @@ function MotionFramePicker({
     }
   };
 
+  const useSelectedInput = () => {
+    if (uploadedReference) {
+      onConfirm({ file: uploadedReference.file });
+      return;
+    }
+    void captureFrame();
+  };
+
+  const showingUpload = Boolean(uploadedReference);
+  const previewUrl = uploadedReference?.previewUrl || selectedFrameUrl;
+  const inputLabel = showingUpload ? "Uploaded Reference" : "Selected Frame";
+  const inputDetail = showingUpload ? uploadedReference?.file.name || "Reference image" : formatTime(frameTime);
+
   return <div className="frame-picker-backdrop" role="dialog" aria-modal="true" aria-labelledby="frame-picker-title">
     <div className="frame-picker-modal">
       <div className="frame-picker-heading">
-        <h2 id="frame-picker-title">Choose Motion Edit Input Frame</h2>
-        <p>Select a generated version, scrub to a frame, then use that frame as the Wan-Move image input.</p>
+        <h2 id="frame-picker-title">Choose Motion Reference Image</h2>
+        <p>Upload an image, or select a generated video frame. The selected image is used by both Motion Edit and Gesture Semantics.</p>
       </div>
-      {availableVersions.length ? <>
-        <div className="frame-picker-layout">
-          <div className="frame-version-list">
-            {availableVersions.map((version, index) => <button type="button" key={version.id} className={version.id === selectedVersion?.id ? "active" : ""} onClick={() => { setSelectedVersionId(version.id); setFrameTime(0); }}>
+      <div className="frame-picker-layout">
+        <div className="frame-version-list">
+          <label className="motion-reference-upload">
+            <input type="file" accept="image/png,image/jpeg,image/webp" onChange={(event) => { handleReferenceUpload(event.currentTarget.files?.[0]); event.currentTarget.value = ""; }} />
+            <strong>Upload Reference Image</strong>
+            <small>PNG, JPEG, or WebP · up to {Number(import.meta.env.VITE_MAX_UPLOAD_SIZE_MB ?? 30)} MB</small>
+          </label>
+          {uploadedReference && <div className="uploaded-reference-choice active">
+            <span>↑</span>
+            <strong>{uploadedReference.file.name}</strong>
+            <small>Uploaded image</small>
+          </div>}
+          {availableVersions.length ? <>
+            <p className="frame-version-list-label">Generated videos</p>
+            {availableVersions.map((version, index) => <button type="button" key={version.id} className={version.id === selectedVersion?.id ? "active" : ""} onClick={() => { clearUploadedReference(); setSelectedVersionId(version.id); setFrameTime(0); }}>
               <span>V{availableVersions.length - index}</span>
               <strong>{version.title}</strong>
               <small>{version.sourceType === "initial" ? "Initial Motion" : version.sourceType === "text_edit" ? "Text Edit" : "Motion Edit"}</small>
             </button>)}
-          </div>
-          <div className="frame-picker-main">
-            <div className="frame-selected-preview">
-              {selectedFrameUrl ? <img src={selectedFrameUrl} alt={`Selected frame ${formatTime(frameTime)}`} /> : <div className="selected-frame-empty large" />}
-              <div className="selected-frame-badge"><strong>Selected Frame</strong><span>{formatTime(frameTime)}</span></div>
-            </div>
-            <div className="selected-frame-summary">
-              {selectedFrameUrl ? <img src={selectedFrameUrl} alt={`Selected frame ${formatTime(frameTime)}`} /> : <div className="selected-frame-empty" />}
-              <div><strong>Frame {activeFrameChoice?.index ?? 1}</strong><span>{formatTime(frameTime)}</span><small>This exact frame will be sent as the Wan-Move image input.</small></div>
-            </div>
-            <label className="frame-time-control">
-              <span>{loadingFrames ? "Loading" : formatTime(frameTime)}</span>
-              <input type="range" min="1" max={Math.max(1, frameChoices.length)} step="1" value={activeFrameChoice?.index ?? 1} onInput={handleFrameIndexChange} onChange={handleFrameIndexChange} />
-            </label>
-            {frameError && <p className="frame-picker-error">{frameError}</p>}
-          </div>
+          </> : <p className="frame-version-list-empty">No generated videos yet. You can upload an image instead.</p>}
         </div>
-        <div className="frame-picker-actions">
-          <button type="button" onClick={onCancel}>Cancel</button>
-          <button type="button" className="primary" disabled={!selectedVersion || capturing} onClick={() => void captureFrame()}>{capturing ? "Capturing..." : "Use This Frame"}</button>
+        <div className="frame-picker-main">
+          <div className="frame-selected-preview">
+            {previewUrl ? <img src={previewUrl} alt={showingUpload ? "Uploaded reference image" : `Selected frame ${formatTime(frameTime)}`} /> : <div className="selected-frame-empty large" />}
+            <div className="selected-frame-badge"><strong>{inputLabel}</strong><span>{inputDetail}</span></div>
+          </div>
+          <div className="selected-frame-summary">
+            {previewUrl ? <img src={previewUrl} alt={showingUpload ? "Uploaded reference thumbnail" : `Selected frame ${formatTime(frameTime)}`} /> : <div className="selected-frame-empty" />}
+            <div><strong>{showingUpload ? "Uploaded image" : `Frame ${activeFrameChoice?.index ?? 1}`}</strong><span>{inputDetail}</span><small>{showingUpload ? "This image will be uploaded when you generate Motion Edit or Gesture Semantics." : "This exact frame will be sent as the Wan-Move image input."}</small></div>
+          </div>
+          {!showingUpload && selectedVersion && <label className="frame-time-control">
+            <span>{loadingFrames ? "Loading" : formatTime(frameTime)}</span>
+            <input type="range" min="1" max={Math.max(1, frameChoices.length)} step="1" value={activeFrameChoice?.index ?? 1} onInput={handleFrameIndexChange} onChange={handleFrameIndexChange} />
+          </label>}
+          {showingUpload && <button type="button" className="frame-picker-link" onClick={clearUploadedReference}>Use a video frame instead</button>}
+          {frameError && <p className="frame-picker-error">{frameError}</p>}
         </div>
-      </> : <div className="frame-picker-empty">
-        <p>No generated video version is available yet.</p>
-        <button type="button" className="primary" onClick={onCancel}>Back to Create</button>
-      </div>}
+      </div>
+      <div className="frame-picker-actions">
+        <button type="button" onClick={onCancel}>Cancel</button>
+        <button type="button" className="primary" disabled={(!uploadedReference && (!selectedVersion || !selectedFrameUrl)) || capturing} onClick={useSelectedInput}>{capturing ? "Capturing..." : showingUpload ? "Use This Image" : "Use This Frame"}</button>
+      </div>
     </div>
   </div>;
 }
@@ -1810,6 +1877,22 @@ function App() {
   const [drawnGestureTracks, setDrawnGestureTracks] = useState<GestureTracks>({});
   const [cameraMotion, setCameraMotion] = useState<CameraMotionData>({ ...DEFAULT_CAMERA_MOTION });
   const [trackedHands, setTrackedHands] = useState<TrackedHand[]>([]);
+  const [lastSemanticHand, setLastSemanticHand] = useState<TrackedHand | null>(null);
+  const [confirmedSemanticHand, setConfirmedSemanticHand] = useState<TrackedHand | null>(null);
+
+  const handleTrackedHandsChange = useCallback(
+    (hands: TrackedHand[]) => {
+      setTrackedHands(hands);
+      if (motionControlTarget === "semantic" && hands[0]) {
+        setLastSemanticHand({
+          side: hands[0].side,
+          landmarks: hands[0].landmarks.map((point) => ({ ...point })),
+        });
+      }
+    },
+    [motionControlTarget],
+  );
+
   const [selectedPath, setSelectedPath] = useState<SelectedPath>(null);
   const [archivedVersions, setArchivedVersions] = useState<MotionVersion[]>([]);
   const [archivedVersionsOpen, setArchivedVersionsOpen] = useState(false);
@@ -2460,6 +2543,8 @@ function App() {
                 setTrackingMode("left");
                 setSemanticGestureObservation(null);
                 setConfirmedSemanticGesture(null);
+                setLastSemanticHand(null);
+                setConfirmedSemanticHand(null);
               }}>Gesture Semantics</button>
             </div>
             {motionControlTarget !== "semantic" && <div className="hand-mode-grid">{([
@@ -2478,7 +2563,7 @@ function App() {
                 cameraMotion={cameraMotion}
                 onGestureTracksChange={setDrawnGestureTracks}
                 onCameraMotionChange={setCameraMotion}
-                onTrackedHandsChange={setTrackedHands}
+                onTrackedHandsChange={handleTrackedHandsChange}
                 onSemanticGestureChange={setSemanticGestureObservation}
               />
               <TrajectoryPreview controlTarget={motionControlTarget} gestureTracks={drawnGestureTracks} cameraMotion={cameraMotion} semanticGesture={semanticGestureObservation} />
@@ -2493,14 +2578,22 @@ function App() {
           </section> : <SemanticGestureControls
             observation={semanticGestureObservation}
             confirmedObservation={confirmedSemanticGesture}
-            prompts={semanticPrompts}
             onConfirm={() => {
               if (!semanticGestureObservation) return;
               setConfirmedSemanticGesture({ ...semanticGestureObservation });
+              const handAtConfirmation = trackedHands.find(
+                (hand) => hand.side === semanticGestureObservation.side,
+              ) ?? lastSemanticHand;
+              if (handAtConfirmation) {
+                setConfirmedSemanticHand({
+                  side: handAtConfirmation.side,
+                  landmarks: handAtConfirmation.landmarks.map((point) => ({ ...point })),
+                });
+              }
               setToast(`${SEMANTIC_GESTURE_LABELS[semanticGestureObservation.id]} confirmed at ${semanticGestureObservation.intensity}%`);
             }}
           />}
-          <ReferencePathPreview referencePreviewUrl={motionReferenceInputUrl} gestureTracks={drawnGestureTracks} title={motionControlTarget === "semantic" ? "SEMANTIC INPUT" : "MOTION MAP"} showTracks={motionControlTarget === "object"} motionMapUrl={motionControlTarget === "object" && motionGeneratedOutput ? motionResultVersion?.motionMapUrl ?? undefined : undefined} />
+          <ReferencePathPreview referencePreviewUrl={motionReferenceInputUrl} gestureTracks={drawnGestureTracks} title={motionControlTarget === "semantic" ? "SEMANTIC INPUT" : "MOTION MAP"} showTracks={motionControlTarget === "object"} semanticHand={motionControlTarget === "semantic" ? confirmedSemanticHand : null} motionMapUrl={motionControlTarget === "object" && motionGeneratedOutput ? motionResultVersion?.motionMapUrl ?? undefined : undefined} />
           <div className="capture-actions"><button className="primary wide" disabled={busyForMode(motionControlTarget === "semantic" ? "gesture_semantic" : "motion_edit") || !motionReferencePreviewUrl || (motionControlTarget === "semantic" && !confirmedSemanticGesture)} onClick={() => void submitGeneration(motionControlTarget === "semantic" ? "gesture_semantic" : "motion_edit")}>{busyForMode(motionControlTarget === "semantic" ? "gesture_semantic" : "motion_edit") ? "Generating…" : "Generate"}</button></div>
         </aside>
       </div>}
@@ -2675,9 +2768,9 @@ function App() {
       onConfirm={({ file, previewUrl, versionId }) => {
         if (motionReferencePreviewUrl) URL.revokeObjectURL(motionReferencePreviewUrl);
         setMotionReferenceFile(file);
-        setMotionReferencePreviewUrl(previewUrl);
+        setMotionReferencePreviewUrl(previewUrl || URL.createObjectURL(file));
         setMotionReferenceAssetId(null);
-        setMotionReferenceSourceVersionId(versionId);
+        setMotionReferenceSourceVersionId(versionId || "");
         setActiveVersion("");
         setMotionResultVersionId("");
         setMotionInputPendingGeneration(true);
@@ -2692,7 +2785,7 @@ function App() {
           return next;
         });
         setMotionFramePickerOpen(false);
-        setToast("Motion input frame selected");
+        setToast(versionId ? "Motion input frame selected" : "Reference image selected for Motion Edit and Gesture Semantics");
       }}
     />}
     {textVersionPickerOpen && <TextVersionPicker
