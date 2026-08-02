@@ -2,8 +2,8 @@ import { useEffect, useState } from "react";
 import { api } from "../api";
 import { TERMINAL_JOB_STATUSES, type GetJobResponse } from "../types";
 
-const configuredInterval = Number(import.meta.env.VITE_JOB_POLL_INTERVAL_MS ?? 3000);
-const defaultInterval = Number.isFinite(configuredInterval) && configuredInterval >= 250 ? configuredInterval : 3000;
+const configuredInterval = Number(import.meta.env.VITE_JOB_POLL_INTERVAL_MS ?? 1200);
+const defaultInterval = Number.isFinite(configuredInterval) && configuredInterval >= 250 ? configuredInterval : 1200;
 
 export function useJobPolling(jobId: string | null, options: {
   enabled?: boolean;

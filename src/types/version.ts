@@ -17,6 +17,7 @@ export interface MotionVersion {
   mimeType?: string;
   fileName?: string;
   previewUrl?: string | null;
+  posterUrl?: string | null;
   previewRemoteUrl?: string | null;
   remoteOutputUrl?: string | null;
   motionMapUrl?: string | null;
@@ -27,6 +28,7 @@ export interface MotionVersion {
   duration?: number;
   provider?: "seedance" | "runninghub" | string;
   model?: string | null;
+  localArchiveStatus?: "pending" | "ready" | "failed";
   archivedAt?: string | null;
   createdAt: string;
 }

@@ -12,5 +12,5 @@ export function useProjectVersions(projectId?: string) {
     finally { setLoading(false); }
   }, [projectId]);
   useEffect(() => { void refresh(); }, [refresh]);
-  return { versions, loading, refresh };
+  return { versions, setVersions, loading, refresh };
 }

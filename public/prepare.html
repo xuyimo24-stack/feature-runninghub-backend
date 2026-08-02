@@ -1,0 +1,98 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Motexture 设备准备</title>
+  <style>
+    :root { color: #203642; background: #f8f6ef; font-family: Inter, ui-sans-serif, system-ui, -apple-system, "PingFang SC", sans-serif; }
+    * { box-sizing: border-box; }
+    body { margin: 0; min-height: 100vh; display: grid; place-items: center; background-image: radial-gradient(#d9ded8 1px, transparent 1px); background-size: 22px 22px; }
+    main { width: min(520px, calc(100vw - 32px)); padding: 32px; border: 1px solid #bfd0cd; border-radius: 14px; background: rgba(255,255,255,.96); box-shadow: 0 16px 48px rgba(32,54,66,.1); }
+    small { color: #16867e; font-weight: 800; letter-spacing: .12em; }
+    h1 { margin: 10px 0 8px; font-size: 28px; }
+    p { color: #667b86; line-height: 1.6; }
+    progress { width: 100%; height: 12px; margin: 14px 0 6px; accent-color: #168c82; }
+    #status { min-height: 24px; font-weight: 700; color: #49616c; }
+    video { display: none; width: 100%; margin: 12px 0; border-radius: 10px; background: #071114; transform: scaleX(-1); }
+    button, a { width: 100%; min-height: 46px; border: 0; border-radius: 8px; display: grid; place-items: center; font: inherit; font-weight: 800; text-decoration: none; cursor: pointer; }
+    button { color: white; background: #168c82; }
+    a { display: none; margin-top: 10px; color: #1c4e4a; background: #e0f0ee; }
+  </style>
+</head>
+<body>
+  <main>
+    <small>MOTIONLAB STUDY</small>
+    <h1>参与者设备准备</h1>
+    <p>请在正式实验前完成一次。系统会把界面和手势识别模型缓存到本机，并提前检查摄像头权限。</p>
+    <progress id="progress" value="0" max="1"></progress>
+    <div id="status">正在准备本地资源…</div>
+    <video id="camera" muted autoplay playsinline></video>
+    <button id="cameraButton" type="button">检查摄像头权限</button>
+    <a id="continueLink" href="/edit/motion">准备完成，进入实验</a>
+  </main>
+  <script>
+    const progress = document.querySelector("#progress");
+    const status = document.querySelector("#status");
+    const camera = document.querySelector("#camera");
+    const cameraButton = document.querySelector("#cameraButton");
+    const continueLink = document.querySelector("#continueLink");
+    let assetsReady = false;
+    let cameraReady = false;
+
+    const updateReadyState = () => {
+      if (!assetsReady || !cameraReady) return;
+      status.textContent = "设备准备完成。正式实验时摄像头和骨骼模型将从本机启动。";
+      continueLink.style.display = "grid";
+    };
+
+    const preload = async () => {
+      try {
+        const manifestResponse = await fetch(`/participant-preload-manifest.json?t=${Date.now()}`, { cache: "no-store" });
+        if (!manifestResponse.ok) throw new Error("无法读取预加载清单");
+        const manifest = await manifestResponse.json();
+        const assets = Array.isArray(manifest.assets) ? manifest.assets : [];
+        let completed = 0;
+        const queue = [...assets];
+        const worker = async () => {
+          while (queue.length) {
+            const url = queue.shift();
+            const response = await fetch(url, { cache: "force-cache" });
+            if (!response.ok) throw new Error(`资源加载失败：${url}`);
+            await response.arrayBuffer();
+            completed += 1;
+            progress.value = assets.length ? completed / assets.length : 1;
+            status.textContent = `正在缓存本地资源 ${completed}/${assets.length}…`;
+          }
+        };
+        await Promise.all(Array.from({ length: Math.min(3, assets.length) }, worker));
+        assetsReady = true;
+        status.textContent = cameraReady ? "设备准备完成。" : "资源已缓存，请继续检查摄像头权限。";
+        updateReadyState();
+      } catch (error) {
+        status.textContent = `准备失败：${error instanceof Error ? error.message : "网络连接异常"}`;
+      }
+    };
+
+    cameraButton.addEventListener("click", async () => {
+      cameraButton.disabled = true;
+      cameraButton.textContent = "正在打开摄像头…";
+      try {
+        const stream = await navigator.mediaDevices.getUserMedia({ video: { width: { ideal: 640 }, height: { ideal: 480 }, frameRate: { ideal: 24, max: 30 } }, audio: false });
+        camera.srcObject = stream;
+        camera.style.display = "block";
+        cameraReady = true;
+        cameraButton.textContent = "摄像头权限正常";
+        status.textContent = assetsReady ? "设备准备完成。" : "摄像头正常，仍在缓存资源…";
+        updateReadyState();
+      } catch {
+        cameraButton.disabled = false;
+        cameraButton.textContent = "重新检查摄像头权限";
+        status.textContent = "摄像头未能打开，请在浏览器地址栏中允许摄像头权限。";
+      }
+    });
+
+    void preload();
+  </script>
+</body>
+</html>

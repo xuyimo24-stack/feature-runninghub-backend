@@ -69,6 +69,9 @@ docs/              中文接口和交接文档
 | `VITE_API_BASE_URL` | 否 | 空 | 真实后端根地址；同域时留空 |
 | `VITE_JOB_POLL_INTERVAL_MS` | 否 | `3000` | 任务状态轮询间隔，单位毫秒 |
 | `VITE_MAX_UPLOAD_SIZE_MB` | 否 | `30` | 文件上传的前端预检查上限 |
+| `RUNNINGHUB_API_KEY` | 否 | 空 | 后端专用 RunningHub Key；也可在本机控制台设置 |
+| `ARK_API_KEY` | 否 | 空 | 后端专用 Seedance Key；也可在本机控制台设置 |
+| `RUNNINGHUB_WAN_MOVE_WORKFLOW_ID` | 否 | `2081628606010322945` | 后端使用的 Wan-Move 工作流 |
 
 ## 常用命令
 
@@ -77,6 +80,7 @@ npm run dev
 npm run build
 npm run preview
 npm run lint
+npm run study
 ```
 
 ## 新版页面结构
@@ -100,25 +104,20 @@ npm run dev -- --host 127.0.0.1 --port 5174
 
 ## 临时公网演示
 
-先保持本地后端运行：
+运行研究分享命令：
 
 ```bash
-npm run dev:backend
+npm run study
 ```
 
-再在另一个终端启动临时分享：
-
-```bash
-npm run share
-```
-
-命令会自动构建同域版本，并输出一个以 `trycloudflare.com/edit/motion` 结尾的公网地址。前端和 API 都通过这个入口访问，但后端进程与数据仍保留在本机。分享终端必须保持运行；按 `Ctrl+C` 后地址立即失效。该随机地址不带登录保护，仅适合临时 Demo，请只发给受信任的体验者。
+命令会在需要时启动本地后端，构建不含 Setting 的参与者版本，并通过 Cloudflare Tunnel 的 HTTP/2 模式输出一个临时 HTTPS 地址。本机控制台固定为 `http://127.0.0.1:3000/admin`。前端和参与者 API 通过公网入口访问，但管理接口、API Key、研究数据与生成文件仍保留在本机。Cloudflare 进程会在同一个地址内恢复临时网络中断；只有进程彻底退出后脚本才会重新申请地址。分享终端必须保持运行，按 `Ctrl+C` 后地址立即失效。
 
 真实能力边界：
 
 - Create 和 Text Edit 使用 Doubao Seedance 2.0。Create 需要上传 Reference 图片；Text Edit 必须在 Create 成功生成真实视频后才能进入。
-- Motion Edit 使用 RunningHub Wan-Move，并继续复用网页 Setting 中的 Wan-Move prompt、negative prompt、宽高、帧数和帧率。
-- Doubao Seedance API Key 与 RunningHub API Key 可在网页 Setting 中分别填写，本地只保存在当前浏览器的 `localStorage`。
+- Motion Edit 使用 RunningHub Wan-Move，并读取本机研究控制台中的 prompt、negative prompt、宽高、帧数和帧率。
+- Doubao Seedance API Key 与 RunningHub API Key 只保存在 `backend/storage/study-settings.json`，文件权限为仅当前用户可读写。参与者页面不会读取、接收或发送 API Key。
+- 本机控制台可以查看参与者、会话、事件、生成、版本和作品数量，并导出 CSV 或完整 JSON。
 - Live Camera 在用户点击 `Enable Camera` 后调用浏览器 `getUserMedia()`，需要摄像头权限；拒绝权限时会保留可重试的占位状态。
 - 当前手部关键点、Input Path、Mapped Path 和录制轨迹会作为结构化 `GestureData` 传给后端 RunningHub 任务。
 
@@ -129,7 +128,8 @@ npm run share
 ## 安全说明
 
 - 不得在任何 `VITE_` 环境变量中放置 API Key 或服务器密钥。
-- 不得在前端代码中写入 Doubao、RunningHub、Workflow Secret 或数据库凭据。
+- 不得在前端代码或浏览器 localStorage 中写入 Doubao、RunningHub、Workflow Secret 或数据库凭据。
+- `/admin` 与 `/api/admin/*` 仅允许本机直连；临时分享代理会明确拒绝这些路径。
 - 不得把真实用户研究数据、上传文件或导出结果提交进 Git。
 - 前端上传限制只是体验层预检查，真实权限和文件限制必须由后端再次验证。
 

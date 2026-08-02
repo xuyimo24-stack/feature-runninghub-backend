@@ -30,4 +30,5 @@ export interface GestureData {
   rightHand?: HandGesture;
   cameraMotion?: CameraMotionData;
   durationMs?: number;
+  trackingMode?: "left" | "right" | "both";
 }

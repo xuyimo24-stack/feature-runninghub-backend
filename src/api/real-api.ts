@@ -1,11 +1,11 @@
 import type { ApiService, MotionVersion, MotionWork, UploadedAsset } from "../types";
-import { getAiWorkflowApiKey, getSeedanceApiKey } from "../utils/ai-workflow-api-key";
 import { apiRequest, resolveApiUrl } from "./client";
 
 const normalizeVersion = (version: MotionVersion): MotionVersion => ({
   ...version,
   outputUrl: resolveApiUrl(version.outputUrl) ?? version.outputUrl,
   previewUrl: version.previewUrl ? resolveApiUrl(version.previewUrl) ?? version.previewUrl : version.previewUrl,
+  posterUrl: version.posterUrl ? resolveApiUrl(version.posterUrl) ?? version.posterUrl : version.posterUrl,
   motionMapUrl: version.motionMapUrl ? resolveApiUrl(version.motionMapUrl) ?? version.motionMapUrl : version.motionMapUrl,
 });
 
@@ -17,6 +17,7 @@ const normalizeAsset = (asset: UploadedAsset): UploadedAsset => ({
 const normalizeWork = (work: MotionWork): MotionWork => ({
   ...work,
   outputUrl: resolveApiUrl(work.outputUrl) ?? work.outputUrl,
+  posterUrl: work.posterUrl ? resolveApiUrl(work.posterUrl) ?? work.posterUrl : work.posterUrl,
 });
 
 export const realApi: ApiService = {
@@ -35,14 +36,8 @@ export const realApi: ApiService = {
     return { asset: normalizeAsset(response.asset) };
   },
   createJob(input) {
-    const runningHubApiKey = getAiWorkflowApiKey();
-    const seedanceApiKey = getSeedanceApiKey();
     return apiRequest("/api/jobs", {
       method: "POST",
-      headers: {
-        ...(runningHubApiKey ? { "x-runninghub-api-key": runningHubApiKey } : {}),
-        ...(seedanceApiKey ? { "x-seedance-api-key": seedanceApiKey } : {}),
-      },
       body: JSON.stringify(input),
     });
   },

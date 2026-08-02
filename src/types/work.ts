@@ -17,6 +17,7 @@ export interface MotionWork {
   projectId: string;
   title: string;
   outputUrl: string;
+  posterUrl?: string | null;
   outputType: "video";
   mimeType: "video/mp4";
   fileName: string;

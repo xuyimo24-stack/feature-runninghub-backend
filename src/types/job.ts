@@ -13,6 +13,27 @@ export type JobStatus =
   | "CANCELLING"
   | "CANCELLED";
 
+export interface StudyInputTiming {
+  startedAt?: string;
+  lastInputAt?: string;
+  inputToSubmitMs?: number;
+  changeCount?: number;
+}
+
+export interface StudyGenerationTelemetry {
+  pageOpenedAt?: string;
+  phaseEnteredAt?: string;
+  clientSubmittedAt?: string;
+  promptStartedAt?: string;
+  promptLastInputAt?: string;
+  promptTypingMs?: number;
+  promptChangeCount?: number;
+  promptInputToSubmitMs?: number;
+  controlTarget?: "object" | "camera" | "semantic";
+  objectInput?: StudyInputTiming;
+  cameraInput?: StudyInputTiming;
+}
+
 export interface CreateJobInput {
   clientRequestId: string;
   projectId: string;
@@ -24,6 +45,7 @@ export interface CreateJobInput {
   gesture?: GestureData;
   referenceAssetId?: string;
   baseVersionId?: string | null;
+  study?: StudyGenerationTelemetry;
   settings?: {
     seed?: number;
     steps?: number;
