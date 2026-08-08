@@ -25,7 +25,6 @@ type SemanticGestureObservation = {
 type SemanticPrompts = Record<SemanticGestureId, string>;
 
 const PARTICIPANT_MODE = import.meta.env.VITE_PARTICIPANT_MODE === "1";
-const LOCAL_ADMIN_CONSOLE_URL = import.meta.env.VITE_ADMIN_CONSOLE_URL?.trim() || "http://127.0.0.1:3000/admin";
 const CLIENT_PAGE_OPENED_AT = new Date(performance.timeOrigin || Date.now() - performance.now()).toISOString();
 const CLIENT_LOAD_ID = `load_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
 type GestureTracks = Partial<Record<HandSide, GesturePoint[][]>>;
@@ -154,6 +153,15 @@ function normalizeAngleDelta(value: number) {
   while (next > 180) next -= 360;
   while (next < -180) next += 360;
   return next;
+}
+
+function applyGestureDeadZone(value: number, threshold: number) {
+  if (Math.abs(value) <= threshold) return 0;
+  return Math.sign(value) * (Math.abs(value) - threshold);
+}
+
+function smoothGestureValue(current: number, target: number, amount: number, maxStep: number) {
+  return current + clampNumber((target - current) * amount, -maxStep, maxStep);
 }
 
 function cameraStageOffset(cameraMotion: CameraMotionData) {
@@ -944,15 +952,15 @@ function SideNavigation({ page, navigate, onExport }: { page: Page; navigate: (p
     { page: "text", label: "Text Edit", icon: "text" },
     { page: "motion", label: "Motion Edit", icon: "motion" },
   ];
+  const activePrimaryIndex = items.findIndex((item) => item.page === page);
   return <nav className="side-navigation" aria-label="Workspace navigation">
     <div className="brand-mark" title="MotionLab"><Icon name="brand" /></div>
-    <div className="nav-primary">{items.map((item) => <button key={item.page} className={page === item.page ? "active" : ""} onClick={() => navigate(item.page)} title={item.label}><Icon name={item.icon} /><span>{item.label}</span></button>)}</div>
+    <div className="nav-primary" data-active-index={activePrimaryIndex >= 0 ? activePrimaryIndex : undefined}>{items.map((item) => <button aria-pressed={page === item.page} key={item.page} className={page === item.page ? "active" : ""} onClick={() => navigate(item.page)} title={item.label}><Icon name={item.icon} /><span>{item.label}</span></button>)}</div>
     <div className="nav-divider" />
     <div className="nav-secondary">
       <button className={page === "versions" ? "active" : ""} onClick={() => navigate("versions")}><Icon name="versions" /><span>Versions</span></button>
       <button className={page === "works" ? "active" : ""} onClick={() => navigate("works")}><Icon name="works" /><span>Works</span></button>
       <button onClick={onExport}><Icon name="export" /><span>Export</span></button>
-      {!PARTICIPANT_MODE && <button className={page === "settings" ? "active" : ""} onClick={() => window.open(LOCAL_ADMIN_CONSOLE_URL, "_blank", "noopener,noreferrer")}><Icon name="settings" /><span>Console</span></button>}
     </div>
   </nav>;
 }
@@ -1391,13 +1399,22 @@ function LiveCameraOverlay({
                 initial: { ...cameraMotionRef.current },
               };
             } else {
+              const current = cameraMotionRef.current;
+              const centerDeltaX = applyGestureDeadZone(center.x - anchor.center.x, 0.022);
+              const centerDeltaY = applyGestureDeadZone(center.y - anchor.center.y, 0.022);
+              const distanceDelta = applyGestureDeadZone(distance / anchor.distance - 1, 0.035);
+              const angleDelta = applyGestureDeadZone(normalizeAngleDelta(angle - anchor.angle), 2.25);
+              const targetPanX = clampNumber(anchor.initial.panX + centerDeltaX * 90, -80, 80);
+              const targetPanY = clampNumber(anchor.initial.panY + centerDeltaY * 90, -80, 80);
+              const targetZoom = clampNumber(anchor.initial.zoom * (1 + distanceDelta * 0.55), 0.9, 1.15);
+              const targetRoll = clampNumber(anchor.initial.roll + angleDelta * 0.45, -8, 8);
               commitCameraMotion({
-                ...anchor.initial,
+                ...current,
                 enabled: true,
-                panX: Math.round(clampNumber(anchor.initial.panX + (center.x - anchor.center.x) * 160, -80, 80)),
-                panY: Math.round(clampNumber(anchor.initial.panY + (center.y - anchor.center.y) * 160, -80, 80)),
-                zoom: Number(clampNumber(anchor.initial.zoom * distance / anchor.distance, 0.9, 1.15).toFixed(2)),
-                roll: Number(clampNumber(anchor.initial.roll + normalizeAngleDelta(angle - anchor.angle), -8, 8).toFixed(1)),
+                panX: Math.round(smoothGestureValue(current.panX, targetPanX, 0.18, 2)),
+                panY: Math.round(smoothGestureValue(current.panY, targetPanY, 0.18, 2)),
+                zoom: Number(smoothGestureValue(current.zoom, targetZoom, 0.16, 0.006).toFixed(3)),
+                roll: Number(smoothGestureValue(current.roll, targetRoll, 0.16, 0.25).toFixed(1)),
               });
             }
           } else if (activePinches.length === 1) {
@@ -2132,10 +2149,9 @@ function App() {
   const [motionReferenceSourceVersionId, setMotionReferenceSourceVersionId] = useState("");
   const [motionInputPendingGeneration, setMotionInputPendingGeneration] = useState(false);
   const [semanticInputPendingGeneration, setSemanticInputPendingGeneration] = useState(false);
-  const [uploading, setUploading] = useState(false);
-  const [submitting, setSubmitting] = useState(false);
-  const [lastMode, setLastMode] = useState<JobMode>("initial");
-  const [activeJobId, setActiveJobId] = useState<string | null>(null);
+  const [uploadingModes, setUploadingModes] = useState<Partial<Record<JobMode, boolean>>>({});
+  const [submittingModes, setSubmittingModes] = useState<Partial<Record<JobMode, boolean>>>({});
+  const [activeJobIds, setActiveJobIds] = useState<Partial<Record<JobMode, string>>>({});
   const [jobErrors, setJobErrors] = useState<Partial<Record<JobMode, { code: string; message: string }>>>({});
   const [generationToast, setGenerationToast] = useState<{ page: Page; message: string } | null>(null);
   const [toast, setToast] = useState("");
@@ -2386,12 +2402,25 @@ function App() {
       if (result.job.mode === "gesture_semantic") setSemanticInputPendingGeneration(false);
       setGenerationToast({ page: resultPage, message: "Generation cancelled" });
     }
-    setActiveJobId((current) => current === result.job.id ? null : current);
+    setActiveJobIds((current) => {
+      if (current[result.job.mode] !== result.job.id) return current;
+      const next = { ...current };
+      delete next[result.job.mode];
+      return next;
+    });
   }, [page, refreshVersions, segment, setActiveVersion, setConfirmedSemanticGesture, setCreatePreviewVersionId, setGenerationToast, setJobErrors, setMotionInputPendingGeneration, setMotionResultVersionId, setSemanticGestureObservation, setSemanticInputPendingGeneration, setSemanticResultVersionId, setTextResultVersionId, setVersionSegments]);
-  const { result: jobResult, connectionError } = useJobPolling(activeJobId, { onSettled: onJobSettled });
-  const isTerminal = jobResult && ["SUCCEEDED", "FAILED", "CANCELLED"].includes(jobResult.job.status);
-  const actualBusy = submitting || uploading || Boolean(activeJobId && (!jobResult || !isTerminal));
-  const statusLabel = jobResult?.job.id === activeJobId ? JOB_STATUS_LABELS[jobResult.job.status] : "";
+  const initialJobPolling = useJobPolling(activeJobIds.initial ?? null, { onSettled: onJobSettled });
+  const textJobPolling = useJobPolling(activeJobIds.text_edit ?? null, { onSettled: onJobSettled });
+  const motionJobPolling = useJobPolling(activeJobIds.motion_edit ?? null, { onSettled: onJobSettled });
+  const semanticJobPolling = useJobPolling(activeJobIds.gesture_semantic ?? null, { onSettled: onJobSettled });
+  const combinedJobPolling = useJobPolling(activeJobIds.combined_edit ?? null, { onSettled: onJobSettled });
+  const pollingByMode: Record<JobMode, typeof initialJobPolling> = {
+    initial: initialJobPolling,
+    text_edit: textJobPolling,
+    motion_edit: motionJobPolling,
+    gesture_semantic: semanticJobPolling,
+    combined_edit: combinedJobPolling,
+  };
 
   const gestureDraft = useMemo<GestureData>(() => {
     const draftDurationMs = Math.round((segment?.duration ?? TOTAL_DURATION) * 1000);
@@ -2457,8 +2486,7 @@ function App() {
       delete next[mode];
       return next;
     });
-    setLastMode(mode);
-    setSubmitting(true);
+    setSubmittingModes((current) => ({ ...current, [mode]: true }));
     if (mode === "motion_edit") {
       setMotionInputPendingGeneration(true);
       setPlaying(false);
@@ -2474,7 +2502,7 @@ function App() {
       const uploadFile = frameBasedMode ? motionReferenceFile : pendingFile;
       let assetId = forceReferenceUpload ? undefined : frameBasedMode ? motionReferenceAssetId ?? undefined : referenceAssetId ?? undefined;
       if (uploadFile && !assetId) {
-        setUploading(true);
+        setUploadingModes((current) => ({ ...current, [mode]: true }));
         const uploaded = await api.uploadAsset(uploadFile, { projectId: session.project.id, assetType: "reference" });
         assetId = uploaded.asset.id;
         if (frameBasedMode) setMotionReferenceAssetId(assetId);
@@ -2503,7 +2531,7 @@ function App() {
       });
     };
     const queueJob = (result: Awaited<ReturnType<typeof createGenerationJob>>) => {
-      setActiveJobId(result.job.id); setPlaying(false); setTime(segment?.start ?? 0); setGenerationToast({ page: pageForJobMode(mode), message: "Generation queued" });
+      setActiveJobIds((current) => ({ ...current, [mode]: result.job.id })); setPlaying(false); setTime(segment?.start ?? 0); setGenerationToast({ page: pageForJobMode(mode), message: "Generation queued" });
       delete promptInputTimingRef.current[mode];
       if (mode === "motion_edit") motionInputTimingRef.current = { object: { changeCount: 0 }, camera: { changeCount: 0 } };
     };
@@ -2528,7 +2556,10 @@ function App() {
         }));
       }
     }
-    finally { setUploading(false); setSubmitting(false); }
+    finally {
+      setUploadingModes((current) => ({ ...current, [mode]: false }));
+      setSubmittingModes((current) => ({ ...current, [mode]: false }));
+    }
   };
 
   const commitReferenceFile = (file: File) => {
@@ -2906,10 +2937,20 @@ function App() {
   if (session === undefined) return <main className="session-gate"><div className="loading-session">Loading study…</div></main>;
   if (session === null) return <SessionGate onStart={startParticipantSession} error={sessionError} />;
 
-  const busyForMode = (mode: JobMode) => lastMode === mode && actualBusy;
+  const busyForMode = (mode: JobMode) => {
+    const activeJobId = activeJobIds[mode];
+    const result = pollingByMode[mode].result;
+    const terminal = result && ["SUCCEEDED", "FAILED", "CANCELLED"].includes(result.job.status);
+    return Boolean(submittingModes[mode] || uploadingModes[mode] || (activeJobId && (!result || !terminal)));
+  };
   const renderStatus = (mode: JobMode) => {
     const modeError = jobErrors[mode];
-    return <>{lastMode === mode && statusLabel && actualBusy && <div className="job-status"><span>{statusLabel}</span><button onClick={() => activeJobId && void api.cancelJob(activeJobId)}>Cancel</button></div>}{lastMode === mode && connectionError && <div className="connection-warning">连接暂时不稳定，前端会继续重试任务状态。</div>}{modeError && <div className="job-error"><div><strong>{modeError.message}</strong><small>Error {modeError.code}</small></div><button onClick={() => setJobErrors((current) => { const next = { ...current }; delete next[mode]; return next; })}>Dismiss</button></div>}</>;
+    const activeJobId = activeJobIds[mode];
+    const polling = pollingByMode[mode];
+    const pollingResult = polling.result;
+    const statusLabel = pollingResult && pollingResult.job.id === activeJobId ? JOB_STATUS_LABELS[pollingResult.job.status] : "";
+    const busy = busyForMode(mode);
+    return <>{statusLabel && busy && <div className="job-status"><span>{statusLabel}</span><button onClick={() => activeJobId && void api.cancelJob(activeJobId)}>Cancel</button></div>}{polling.connectionError && <div className="connection-warning">连接暂时不稳定，前端会继续重试任务状态。</div>}{modeError && <div className="job-error"><div><strong>{modeError.message}</strong><small>Error {modeError.code}</small></div><button onClick={() => setJobErrors((current) => { const next = { ...current }; delete next[mode]; return next; })}>Dismiss</button></div>}</>;
   };
   const hasGeneratedOutput = createPreviewHasOutput;
   const motionGeneratedOutput = page === "motion" && !motionInputPendingGeneration && motionResultVersion?.sourceType === "motion_edit" && isDisplayableOutput(motionResultVersion.outputUrl);
@@ -2933,7 +2974,6 @@ function App() {
         <div className="create-left">
           <section className="panel reference-panel">
             <h2>REFERENCE</h2>
-            <div className="segmented"><button className="active">Upload</button></div>
             {referencePreviewUrl ? <img className="reference-upload-preview" src={referencePreviewUrl} alt="Reference preview" /> : <ReferenceUploadPlaceholder />}
             <label className="replace-image"><input type="file" accept="image/png,image/jpeg,image/webp" onChange={(event) => { handleUpload(event.target.files?.[0]); event.currentTarget.value = ""; }} /><Icon name="export" /> {uploadedFileName ? "Replace Image" : "Upload Reference"}</label>
           </section>
@@ -3005,17 +3045,17 @@ function App() {
         <aside className="panel mapping-inspector">
           <section className="control-mode-section">
             <h2><span>1</span> CONTROL MODE</h2>
-            <div className="motion-control-grid">
-              <button className={motionControlTarget === "object" ? "active" : ""} onClick={() => {
+            <div className="motion-control-grid segmented-rail" data-active-index={motionControlTarget === "object" ? 0 : motionControlTarget === "camera" ? 1 : 2} role="group" aria-label="Motion control mode">
+              <button aria-pressed={motionControlTarget === "object"} className={motionControlTarget === "object" ? "active" : ""} onClick={() => {
                 setMotionControlTarget("object");
                 if (session?.project.id) void api.logEvent({ projectId: session.project.id, eventType: "motion_control_selected", eventData: { target: "object" } }).catch(() => undefined);
               }}>Object Motion</button>
-              <button className={motionControlTarget === "camera" ? "active" : ""} onClick={() => {
+              <button aria-pressed={motionControlTarget === "camera"} className={motionControlTarget === "camera" ? "active" : ""} onClick={() => {
                 setMotionControlTarget("camera");
                 setTrackingMode("both");
                 if (session?.project.id) void api.logEvent({ projectId: session.project.id, eventType: "motion_control_selected", eventData: { target: "camera" } }).catch(() => undefined);
               }}>Camera Motion</button>
-              <button className={motionControlTarget === "semantic" ? "active" : ""} onClick={() => {
+              <button aria-pressed={motionControlTarget === "semantic"} className={motionControlTarget === "semantic" ? "active" : ""} onClick={() => {
                 setMotionControlTarget("semantic");
                 setTrackingMode("left");
                 setSemanticGestureObservation(null);
@@ -3025,11 +3065,13 @@ function App() {
                 if (session?.project.id) void api.logEvent({ projectId: session.project.id, eventType: "motion_control_selected", eventData: { target: "semantic" } }).catch(() => undefined);
               }}>Gesture Semantics</button>
             </div>
-            {motionControlTarget !== "semantic" && <div className="hand-mode-grid">{([
-              ["left", "Left Hand"],
-              ["right", "Right Hand"],
-              ["both", "Both Hands"],
-            ] as Array<[HandTrackingMode, string]>).map(([mode, label]) => <button key={mode} className={trackingMode === mode ? "active" : ""} onClick={() => setTrackingMode(mode)}>{label}</button>)}</div>}
+            {motionControlTarget !== "semantic" && <div className="control-input-step">
+              <div className="hand-mode-grid segmented-rail" data-active-index={trackingMode === "left" ? 0 : trackingMode === "right" ? 1 : 2} role="group" aria-label="Input hands">{([
+                ["left", "Left Hand"],
+                ["right", "Right Hand"],
+                ["both", "Both Hands"],
+              ] as Array<[HandTrackingMode, string]>).map(([mode, label]) => <button aria-pressed={trackingMode === mode} key={mode} className={trackingMode === mode ? "active" : ""} onClick={() => setTrackingMode(mode)}>{label}</button>)}</div>
+            </div>}
           </section>
           <section className="capture-preview-panel">
             <h2><span>2</span> LIVE INPUT</h2>
