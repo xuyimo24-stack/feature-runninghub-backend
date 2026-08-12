@@ -27,6 +27,9 @@ export const realApi: ApiService = {
   getCurrentSession() {
     return apiRequest("/api/session/current");
   },
+  getSemanticPrompts() {
+    return apiRequest("/api/study/semantic-prompts", { cache: "no-store" });
+  },
   async uploadAsset(file, input) {
     const formData = new FormData();
     formData.append("file", file);

@@ -38,9 +38,14 @@ export interface LogEventInput {
   eventData?: Record<string, unknown>;
 }
 
+export interface GetSemanticPromptsResponse {
+  semanticPrompts: Record<"open_palm" | "pinch" | "fist", string>;
+}
+
 export interface ApiService {
   startSession(participantCode: string): Promise<StartSessionResponse>;
   getCurrentSession(): Promise<CurrentSessionResponse>;
+  getSemanticPrompts(): Promise<GetSemanticPromptsResponse>;
   uploadAsset(file: File, input: UploadAssetInput): Promise<UploadAssetResponse>;
   createJob(input: CreateJobInput): Promise<CreateJobResponse>;
   getJob(jobId: string, options?: { signal?: AbortSignal }): Promise<GetJobResponse>;

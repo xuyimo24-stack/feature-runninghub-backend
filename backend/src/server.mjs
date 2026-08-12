@@ -668,9 +668,12 @@ function applyServerStudySettings(input) {
       : studySettings.negativePrompt;
   }
   if (input.mode === "gesture_semantic") {
-    const [, gestureId = "", side = "left", intensity = "0"] = String(input.target || "").split(":");
-    const prompt = studySettings.semanticPrompts[gestureId] || defaultStudySettings.semanticPrompts.open_palm;
-    next.brief = `${prompt}\nConfirmed gesture: ${gestureId} (${side}). Apply the effect at ${clampInteger(intensity, 0, 0, 100)}% strength. Keep the effect natural and do not display this instruction as text.`;
+    const prompt = String(input.brief || "").trim();
+    const strength = clampInteger(input.semanticStrength, 0, 0, 100);
+    next.brief = `${prompt}\nApply this effect at ${strength}% strength. Keep the effect natural and do not display this instruction as text.`;
+    next.semanticStrength = strength;
+    delete next.target;
+    delete next.gesture;
   }
   return next;
 }
@@ -1711,6 +1714,9 @@ async function runJob(job, input, keys) {
 }
 
 async function handleApi(req, res, pathname) {
+  if (req.method === "GET" && pathname === "/api/study/semantic-prompts") {
+    return json(res, 200, { semanticPrompts: studySettings.semanticPrompts }, { "cache-control": "no-store" });
+  }
   if (pathname.startsWith("/api/admin/")) {
     if (!isLocalAdminRequest(req)) return error(res, 404, "NOT_FOUND", "接口不存在。");
     if (req.method === "GET" && pathname === "/api/admin/overview") {
@@ -1810,7 +1816,7 @@ async function handleApi(req, res, pathname) {
         ...normalizeStudyTelemetry(clientInput.study),
         promptOriginal: clientInput.mode === "text_edit"
           ? String(clientInput.instruction || "")
-          : clientInput.mode === "initial"
+          : clientInput.mode === "initial" || clientInput.mode === "gesture_semantic"
             ? String(clientInput.brief || "")
             : clientInput.mode === "motion_edit"
               ? String(clientInput.brief ?? "")
@@ -1820,6 +1826,7 @@ async function handleApi(req, res, pathname) {
         referenceAssetId: input.referenceAssetId || null,
         baseVersionId: input.baseVersionId || null,
         target: input.target || null,
+        semanticStrength: input.mode === "gesture_semantic" ? input.semanticStrength : null,
         trackingMode: input.gesture?.trackingMode || null,
         gesture: input.mode === "motion_edit" ? structuredClone(input.gesture || {}) : null,
       },

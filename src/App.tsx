@@ -2188,11 +2188,7 @@ function App() {
   const [motionControlTarget, setMotionControlTarget] = useState<MotionControlTarget>("object");
   const [semanticGestureObservation, setSemanticGestureObservation] = useState<SemanticGestureObservation>(null);
   const [confirmedSemanticGesture, setConfirmedSemanticGesture] = useState<SemanticGestureObservation>(null);
-  const [semanticPrompts, setSemanticPrompts] = useState<SemanticPrompts>(() => ({
-    open_palm: localStorage.getItem(GESTURE_SEMANTIC_OPEN_PALM_PROMPT_STORAGE) ?? DEFAULT_SEMANTIC_PROMPTS.open_palm,
-    pinch: localStorage.getItem(GESTURE_SEMANTIC_PINCH_PROMPT_STORAGE) ?? DEFAULT_SEMANTIC_PROMPTS.pinch,
-    fist: localStorage.getItem(GESTURE_SEMANTIC_FIST_PROMPT_STORAGE) ?? DEFAULT_SEMANTIC_PROMPTS.fist,
-  }));
+  const [semanticPrompts, setSemanticPrompts] = useState<SemanticPrompts>(DEFAULT_SEMANTIC_PROMPTS);
   const [drawnGestureTracks, setDrawnGestureTracks] = useState<GestureTracks>({});
   const [cameraMotion, setCameraMotion] = useState<CameraMotionData>({ ...DEFAULT_CAMERA_MOTION });
   const [trackedHands, setTrackedHands] = useState<TrackedHand[]>([]);
@@ -2211,6 +2207,22 @@ function App() {
     },
     [motionControlTarget],
   );
+
+  const refreshSemanticPrompts = useCallback(async () => {
+    const response = await api.getSemanticPrompts();
+    const next: SemanticPrompts = {
+      open_palm: response.semanticPrompts.open_palm.trim() || DEFAULT_SEMANTIC_PROMPTS.open_palm,
+      pinch: response.semanticPrompts.pinch.trim() || DEFAULT_SEMANTIC_PROMPTS.pinch,
+      fist: response.semanticPrompts.fist.trim() || DEFAULT_SEMANTIC_PROMPTS.fist,
+    };
+    setSemanticPrompts(next);
+    return next;
+  }, []);
+
+  useEffect(() => {
+    if (!session) return;
+    void refreshSemanticPrompts().catch(() => undefined);
+  }, [refreshSemanticPrompts, session]);
 
   const markPromptInput = useCallback((mode: JobMode, changed = false) => {
     const timing = promptInputTimingRef.current[mode] ?? { changeCount: 0 };
@@ -2436,10 +2448,13 @@ function App() {
 
   const submitGeneration = async (mode: JobMode) => {
     if (!session) return;
+    const latestSemanticPrompts = mode === "gesture_semantic"
+      ? await refreshSemanticPrompts().catch(() => semanticPrompts)
+      : semanticPrompts;
     const brief = mode === "motion_edit"
       ? aiWorkflowPrompt
       : mode === "gesture_semantic"
-        ? confirmedSemanticGesture ? "Apply the configured gesture semantics." : ""
+        ? confirmedSemanticGesture ? latestSemanticPrompts[confirmedSemanticGesture.id].trim() : ""
         : intent.trim();
     if (!brief) { setToast(mode === "gesture_semantic" ? "Confirm the detected gesture and strength first." : "请先填写动画意图。"); return; }
     if (mode === "initial" && !pendingFile && !referenceAssetId) { setToast("Upload a reference image first."); return; }
@@ -2510,13 +2525,14 @@ function App() {
       }
       return api.createJob({
         clientRequestId: createClientRequestId(), projectId: session.project.id, mode, brief,
+        semanticStrength: mode === "gesture_semantic" ? confirmedSemanticGesture?.intensity : undefined,
         instruction: mode === "initial" || mode === "motion_edit" || mode === "gesture_semantic" ? "" : instruction,
         negativePrompt: mode === "motion_edit" ? aiWorkflowNegativePrompt : undefined,
         referenceAssetId: assetId,
         baseVersionId: mode === "initial" ? null : frameBasedMode ? motionReferenceSourceVersionId || activeVersion || null : textBaseVersionId ?? null,
         study: studyTelemetry,
         gesture: mode === "motion_edit" ? gestureDraft : undefined,
-        target: mode === "motion_edit" ? `${motionControlTarget}:${trackingMode}:index_tip:${DEFAULT_TARGET_ID}` : mode === "gesture_semantic" && confirmedSemanticGesture ? `semantic:${confirmedSemanticGesture.id}:${confirmedSemanticGesture.side}:${confirmedSemanticGesture.intensity}` : mode === "text_edit" ? DEFAULT_TARGET_ID : undefined,
+        target: mode === "motion_edit" ? `${motionControlTarget}:${trackingMode}:index_tip:${DEFAULT_TARGET_ID}` : mode === "text_edit" ? DEFAULT_TARGET_ID : undefined,
         settings: {
           seed: Math.floor(Math.random() * 2_147_483_647),
           steps: 20,
@@ -3116,9 +3132,8 @@ function App() {
                   projectId: session.project.id,
                   eventType: "gesture_confirmed",
                   eventData: {
-                    gesture: semanticGestureObservation.id,
-                    side: semanticGestureObservation.side,
-                    intensity: semanticGestureObservation.intensity,
+                    prompt: semanticPrompts[semanticGestureObservation.id],
+                    strength: semanticGestureObservation.intensity,
                   },
                 }).catch(() => undefined);
               }

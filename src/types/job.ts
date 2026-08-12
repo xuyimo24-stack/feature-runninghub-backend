@@ -39,6 +39,7 @@ export interface CreateJobInput {
   projectId: string;
   mode: JobMode;
   brief: string;
+  semanticStrength?: number;
   target?: string;
   instruction?: string;
   negativePrompt?: string;
