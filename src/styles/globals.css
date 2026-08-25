@@ -1281,3 +1281,520 @@ h3 { font-size: 11px; font-weight: 800; }
     padding: 28px 20px;
   }
 }
+
+/* Figma UI3-inspired participant theme. This intentionally overrides the former dark playground skin. */
+.participant-theme,
+.participant-session-gate {
+  --page: #e6e6e6;
+  --page-dot: #d8d8d8;
+  --card: #ffffff;
+  --card-soft: #fafafa;
+  --field: #f5f5f5;
+  --field-strong: #ededed;
+  --line: #e5e5e5;
+  --line-strong: #b3b3b3;
+  --text: #1e1e1e;
+  --text-soft: #333333;
+  --muted: #6b6b6b;
+  --faint: #999999;
+  --teal: #9747ff;
+  --teal-dark: #7b2fe8;
+  --teal-soft: #f1e5ff;
+  --purple: #9747ff;
+  --purple-soft: #f1e5ff;
+  --navy: #1e1e1e;
+  --shadow: 0 1px 2px rgba(0,0,0,.08), 0 4px 14px rgba(0,0,0,.045);
+  color: var(--text);
+  font-family: Inter, ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+}
+
+.participant-theme {
+  background: #e6e6e6;
+}
+
+.participant-theme::before,
+.participant-theme::after,
+.participant-session-gate::before,
+.participant-session-gate::after {
+  display: none;
+}
+
+.participant-theme button,
+.participant-theme textarea,
+.participant-theme input,
+.participant-theme select,
+.participant-session-gate button,
+.participant-session-gate input {
+  border-color: #d9d9d9;
+  border-radius: 5px;
+  background: #ffffff;
+  color: #333;
+  box-shadow: none;
+}
+
+.participant-theme button:hover:not(:disabled),
+.participant-session-gate button:hover:not(:disabled) {
+  border-color: #b3b3b3;
+  background: #f5f5f5;
+  box-shadow: none;
+  transform: none;
+}
+
+.participant-theme textarea:focus,
+.participant-theme input:focus,
+.participant-theme select:focus,
+.participant-session-gate input:focus {
+  border-color: #9747ff;
+  box-shadow: 0 0 0 1px #9747ff;
+}
+
+.participant-theme .primary,
+.participant-theme button.primary,
+.participant-session-gate .primary {
+  border-color: #9747ff;
+  background: #9747ff;
+  color: #fff;
+}
+
+.participant-theme .primary:hover:not(:disabled),
+.participant-theme button.primary:hover:not(:disabled),
+.participant-session-gate .primary:hover:not(:disabled) {
+  border-color: #7b2fe8;
+  background: #7b2fe8;
+  color: #fff;
+}
+
+.participant-theme .side-navigation {
+  margin: 8px 0 8px 8px;
+  height: calc(100vh - 16px);
+  padding: 8px 6px;
+  border: 1px solid #dedede;
+  border-radius: 10px;
+  background: rgba(255,255,255,.97);
+  box-shadow: var(--shadow);
+  backdrop-filter: blur(18px);
+}
+
+.participant-theme .brand-mark,
+.participant-theme .side-navigation button,
+.participant-theme .top-actions .back-button,
+.participant-theme .transport-buttons button,
+.participant-theme .player-tools button {
+  color: #333;
+}
+
+.participant-theme .brand-mark {
+  color: #9747ff;
+}
+
+.participant-theme .nav-primary {
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+}
+
+.participant-theme .nav-primary::before {
+  border-radius: 6px;
+  background: #f1e5ff;
+  box-shadow: none;
+}
+
+.participant-theme .nav-primary button,
+.participant-theme .nav-primary button.active {
+  border-radius: 6px;
+}
+
+.participant-theme .side-navigation button.active,
+.participant-theme .nav-primary button.active {
+  border-color: transparent;
+  background: transparent;
+  color: #7b2fe8;
+  box-shadow: none;
+}
+
+.participant-theme .nav-secondary button.active {
+  border-color: transparent;
+  background: #f1e5ff;
+  color: #7b2fe8;
+}
+
+.participant-theme .nav-divider {
+  background: #ededed;
+}
+
+.participant-theme .app-main {
+  padding: 8px 10px 10px 12px;
+}
+
+.participant-theme .top-bar {
+  min-height: 48px;
+  margin-bottom: 8px;
+  padding: 0 4px 0 8px;
+  border: 0;
+  border-radius: 9px;
+  background: rgba(255,255,255,.96);
+  box-shadow: var(--shadow);
+}
+
+.participant-theme .page-heading h1,
+.participant-theme h2,
+.participant-theme h3,
+.participant-theme .version-card-heading strong,
+.participant-theme .work-card-heading strong {
+  color: #1e1e1e;
+  letter-spacing: 0;
+}
+
+.participant-theme .top-actions button {
+  border-color: transparent;
+  border-radius: 5px;
+  background: transparent;
+  color: #333;
+}
+
+.participant-theme .top-actions button:hover:not(:disabled) {
+  border-color: transparent;
+  background: #f0f0f0;
+}
+
+.participant-theme .avatar {
+  border: 0;
+  border-radius: 50%;
+  background: #9747ff;
+  color: #fff;
+}
+
+.participant-theme .panel,
+.participant-theme .version-card,
+.participant-theme .work-card,
+.participant-theme .archived-version-item,
+.participant-theme .tips-card,
+.participant-theme .selected-reference-video,
+.participant-theme .participant-prompt-settings,
+.participant-theme .semantic-gesture-card,
+.participant-theme .semantic-confirmation,
+.participant-theme .reference-path-panel,
+.participant-theme .live-camera,
+.participant-theme .trajectory-preview {
+  border-color: #dedede;
+  border-radius: 9px;
+  background: rgba(255,255,255,.98);
+  box-shadow: var(--shadow);
+}
+
+.participant-theme .panel-title-row,
+.participant-theme .mapping-inspector section,
+.participant-theme .archived-panel-heading {
+  border-color: #ededed;
+}
+
+.participant-theme .segmented,
+.participant-theme .segmented-rail {
+  border-color: #e0e0e0;
+  border-radius: 6px;
+  background: #f5f5f5;
+}
+
+.participant-theme .segmented button,
+.participant-theme .segmented-rail button,
+.participant-theme .segmented-rail button.active {
+  border-radius: 5px;
+  color: #6b6b6b;
+}
+
+.participant-theme .segmented button.active {
+  background: #fff;
+  color: #1e1e1e;
+  box-shadow: 0 1px 3px rgba(0,0,0,.1);
+}
+
+.participant-theme .segmented-rail::before {
+  border-radius: 5px;
+  background: #9747ff;
+  box-shadow: none;
+}
+
+.participant-theme .segmented-rail button.active,
+.participant-theme .joint-grid button.active,
+.participant-theme .hand-mode-grid button.active {
+  color: #fff;
+}
+
+.participant-theme .reference-upload-preview,
+.participant-theme .reference-upload-placeholder,
+.participant-theme .replace-image,
+.participant-theme .selected-frame-summary,
+.participant-theme .frame-selected-preview,
+.participant-theme .selected-frame-summary img,
+.participant-theme .selected-frame-empty,
+.participant-theme .version-preview,
+.participant-theme .work-preview {
+  border-color: #d9d9d9;
+  border-radius: 6px;
+  background: #f5f5f5;
+}
+
+.participant-theme .motion-stage {
+  border-color: #bdbdbd;
+  border-radius: 4px;
+  background: #d9d9d9;
+  box-shadow: 0 0 0 1px rgba(0,0,0,.025);
+}
+
+.participant-theme .reference-upload-placeholder,
+.participant-theme .camera-body,
+.participant-theme .camera-placeholder {
+  background: #f0f0f0;
+}
+
+.participant-theme .replace-image,
+.participant-theme .duration-picker,
+.participant-theme .choose-reference-button,
+.participant-theme .selected-reference-video strong,
+.participant-theme .live-camera-title,
+.participant-theme .trajectory-title,
+.participant-theme .semantic-live-preview strong,
+.participant-theme .semantic-live-preview output,
+.participant-theme .semantic-gesture-card strong,
+.participant-theme .semantic-gesture-card output,
+.participant-theme .semantic-confirmation strong,
+.participant-theme .tips-card strong {
+  color: #333;
+}
+
+.participant-theme .preview-toolbar button.active,
+.participant-theme .joint-grid button.active,
+.participant-theme .hand-mode-grid button.active,
+.participant-theme .capture-actions .primary {
+  border-color: #9747ff;
+  background: #9747ff;
+  color: #fff;
+}
+
+.participant-theme .trajectory-title span,
+.participant-theme .version-pill,
+.participant-theme .help-panel li > span,
+.participant-theme .mapping-inspector section h2 > span {
+  border-radius: 4px;
+  background: #f0f0f0;
+  color: #333;
+}
+
+.participant-theme .trajectory-grid {
+  stroke: #d6d6d6;
+}
+
+.participant-theme .trajectory-canvas circle {
+  fill: #fff;
+}
+
+.participant-theme .camera-motion-frame {
+  border-color: #9747ff;
+  border-radius: 5px;
+  background: #f7f0ff;
+}
+
+.participant-theme .camera-motion-frame::before,
+.participant-theme .camera-motion-frame::after {
+  background: rgba(151,71,255,.3);
+}
+
+.participant-theme .camera-motion-frame span {
+  border-color: #9747ff;
+  background: #fff;
+}
+
+.participant-theme .camera-tracking-status,
+.participant-theme .camera-tracking-status button,
+.participant-theme .camera-placeholder button,
+.participant-theme .joint-chip,
+.participant-theme .camera-off-chip {
+  border-radius: 5px;
+  background: rgba(255,255,255,.94);
+  color: #333;
+}
+
+.participant-theme .participant-prompt-settings > summary,
+.participant-theme .archive-toggle,
+.participant-theme .versions-toolbar,
+.participant-theme .works-toolbar {
+  border-color: #e5e5e5;
+  color: #333;
+}
+
+.participant-theme .participant-prompt-field textarea,
+.participant-theme .textarea-wrap textarea,
+.participant-theme .initial-panel textarea {
+  background: #fff;
+  color: #333;
+}
+
+.participant-theme .version-card-grid,
+.participant-theme .work-card-grid {
+  gap: 10px;
+  background: transparent;
+}
+
+.participant-theme .version-card,
+.participant-theme .work-card {
+  border: 1px solid #dedede;
+}
+
+.participant-theme .version-segment,
+.participant-theme .work-title-field,
+.participant-theme .selected-frame-summary,
+.participant-theme .uploaded-reference-choice,
+.participant-theme .frame-version-list button {
+  border-color: #dedede;
+  border-radius: 6px;
+  background: #fafafa;
+  color: #333;
+}
+
+.participant-theme .uploaded-reference-choice span,
+.participant-theme .frame-version-list button span {
+  border-radius: 5px;
+  background: #f1e5ff;
+  color: #7b2fe8;
+}
+
+.participant-theme .uploaded-reference-choice.active,
+.participant-theme .frame-version-list button.active {
+  border-color: #9747ff;
+  background: #f7f0ff;
+}
+
+.participant-theme .frame-version-list button.active span {
+  background: #9747ff;
+  color: #fff;
+}
+
+.participant-theme .frame-picker-backdrop,
+.participant-theme .crop-modal-backdrop,
+.participant-theme .version-preview-backdrop,
+.participant-theme .work-editor-backdrop {
+  background: rgba(0,0,0,.3);
+  backdrop-filter: blur(3px);
+}
+
+.participant-theme .frame-picker-modal,
+.participant-theme .crop-modal,
+.participant-theme .version-preview-dialog,
+.participant-theme .work-editor-dialog {
+  border-color: #dedede;
+  border-radius: 12px;
+  background: #fff;
+  color: #1e1e1e;
+  box-shadow: 0 18px 50px rgba(0,0,0,.18);
+}
+
+.participant-theme .job-status,
+.participant-theme .connection-warning,
+.participant-theme .job-error,
+.participant-theme .frame-picker-error {
+  border-radius: 6px;
+  background: #fff;
+}
+
+.participant-theme .job-error,
+.participant-theme .frame-picker-error {
+  border-color: #f2b8b5;
+  background: #fff2f1;
+  color: #b3261e;
+}
+
+.participant-theme .toast {
+  border: 0;
+  border-radius: 7px;
+  background: #333;
+  color: #fff;
+  box-shadow: 0 8px 28px rgba(0,0,0,.18);
+}
+
+.participant-session-gate {
+  background: #e6e6e6;
+}
+
+.participant-session-gate form {
+  width: min(440px, 100%);
+  padding: 32px;
+  border: 1px solid #dedede;
+  border-radius: 12px;
+  background: #fff;
+  box-shadow: 0 12px 40px rgba(0,0,0,.12);
+}
+
+.participant-session-gate form::before {
+  content: "Motexture  /  Participant access";
+  top: -28px;
+  left: 2px;
+  color: #6b6b6b;
+  font-size: 9px;
+  font-weight: 600;
+  letter-spacing: 0;
+}
+
+.participant-session-gate form > span {
+  color: #9747ff;
+}
+
+.participant-session-gate h1 {
+  color: #1e1e1e;
+  font-size: 26px;
+  line-height: 1.15;
+  letter-spacing: -.025em;
+}
+
+.participant-session-gate p,
+.participant-session-gate .loading-session {
+  color: #6b6b6b;
+}
+
+.participant-session-gate button {
+  text-transform: none;
+  letter-spacing: 0;
+}
+
+@media (max-width: 820px) {
+  .participant-theme .side-navigation {
+    inset: auto 8px calc(8px + env(safe-area-inset-bottom));
+    width: calc(100% - 16px);
+    height: 62px;
+    margin: 0;
+    padding: 5px;
+    border-color: #dedede;
+    border-radius: 12px;
+    background: rgba(255,255,255,.96);
+    box-shadow: 0 8px 30px rgba(0,0,0,.16);
+  }
+
+  .participant-theme .side-navigation button,
+  .participant-theme .nav-primary button,
+  .participant-theme .nav-primary button.active {
+    border-radius: 7px;
+  }
+
+  .participant-theme .side-navigation button.active,
+  .participant-theme .nav-primary button.active {
+    border-color: transparent;
+    background: #f1e5ff;
+    color: #7b2fe8;
+  }
+
+  .participant-theme .top-bar {
+    padding: 8px;
+    border-radius: 10px;
+  }
+
+  .participant-theme .panel,
+  .participant-theme .frame-picker-modal,
+  .participant-theme .crop-modal,
+  .participant-theme .work-editor-dialog {
+    border-radius: 10px;
+  }
+
+  .participant-session-gate form {
+    padding: 26px 20px;
+    border-radius: 12px;
+  }
+}
