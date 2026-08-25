@@ -361,6 +361,16 @@ const GPU_HAND_TRACKING_TIMEOUT_MS = 12000;
 const CPU_HAND_TRACKING_TIMEOUT_MS = 20000;
 const GPU_HAND_DETECTION_INTERVAL_MS = 1000 / 30;
 const CPU_HAND_DETECTION_INTERVAL_MS = 1000 / 15;
+const MOBILE_CPU_HAND_DETECTION_INTERVAL_MS = 1000 / 10;
+
+function isMobileRuntime() {
+  return /Android|iPhone|iPad|iPod|Mobile|MicroMessenger/i.test(navigator.userAgent)
+    || (navigator.maxTouchPoints > 1 && window.innerWidth <= 900);
+}
+
+function isEmbeddedMobileBrowser() {
+  return /MicroMessenger|Weibo|QQ\//i.test(navigator.userAgent);
+}
 
 const handConnections = [
   [0, 1], [1, 2], [2, 3], [3, 4],
@@ -426,12 +436,13 @@ async function getHandLandmarkerWithTimeout(delegate: HandLandmarkerDelegate): P
 }
 
 async function getOptimizedCameraStream() {
+  const mobile = isMobileRuntime();
   try {
     return await navigator.mediaDevices.getUserMedia({
       video: {
-        width: { ideal: 640, max: 640 },
-        height: { ideal: 480, max: 480 },
-        frameRate: { ideal: 24, max: 30 },
+        width: { ideal: mobile ? 480 : 640, max: mobile ? 480 : 640 },
+        height: { ideal: mobile ? 360 : 480, max: mobile ? 360 : 480 },
+        frameRate: { ideal: mobile ? 18 : 24, max: mobile ? 20 : 30 },
         facingMode: "user",
       },
       audio: false,
@@ -931,7 +942,7 @@ function VideoFilmstrip({
 function SessionGate({ onStart, error }: { onStart: (code: string) => Promise<void>; error: string }) {
   const [code, setCode] = useState("");
   const [submitting, setSubmitting] = useState(false);
-  if (PARTICIPANT_MODE) return <main className="session-gate"><form action="/study/session/start" method="post">
+  if (PARTICIPANT_MODE) return <main className="session-gate participant-session-gate"><form action="/study/session/start" method="post">
     <span>MOTIONLAB STUDY</span><h1>Enter Participant Code</h1>
     <p>Your projects, generations, and versions remain separate from other participants.</p>
     <input name="participantCode" autoFocus required pattern="[A-Za-z0-9_-]{1,40}" value={code} onChange={(event) => setCode(event.target.value)} placeholder="e.g. P07" maxLength={40} />
@@ -1024,17 +1035,19 @@ function LiveCameraOverlay({
   });
   const [cameraState, setCameraState] = useState<"idle" | "requesting" | "active" | "denied">("idle");
   const [handTrackingState, setHandTrackingState] = useState<"idle" | "loading_gpu" | "loading_cpu" | "gpu" | "switching" | "cpu" | "failed">("idle");
+  const mobileRuntime = isMobileRuntime();
+  const embeddedMobileBrowser = isEmbeddedMobileBrowser();
   const stopTracking = useCallback(() => {
     if (frameRef.current) window.cancelAnimationFrame(frameRef.current);
     frameRef.current = null;
   }, []);
   useEffect(() => {
-    const preferredDelegate: HandLandmarkerDelegate = /Windows/i.test(navigator.userAgent) ? "CPU" : "GPU";
+    const preferredDelegate: HandLandmarkerDelegate = /Windows/i.test(navigator.userAgent) || mobileRuntime ? "CPU" : "GPU";
     const warmupTimer = window.setTimeout(() => {
       void getHandLandmarker(preferredDelegate).catch(() => undefined);
     }, 800);
     return () => window.clearTimeout(warmupTimer);
-  }, []);
+  }, [mobileRuntime]);
   useEffect(() => () => {
     stopTracking();
     streamRef.current?.getTracks().forEach((track) => track.stop());
@@ -1088,7 +1101,7 @@ function LiveCameraOverlay({
   const enableCamera = async () => {
     const cameraAttempt = cameraAttemptRef.current + 1;
     const cameraStartedAt = performance.now();
-    const preferCpu = /Windows/i.test(navigator.userAgent);
+    const preferCpu = /Windows/i.test(navigator.userAgent) || mobileRuntime;
     const preferredDelegate: HandLandmarkerDelegate = preferCpu ? "CPU" : "GPU";
     cameraAttemptRef.current = cameraAttempt;
     setCameraState("requesting");
@@ -1199,7 +1212,7 @@ function LiveCameraOverlay({
         }
         const detectionNow = performance.now();
         const detectionInterval = handLandmarker.delegate === "CPU"
-          ? CPU_HAND_DETECTION_INTERVAL_MS
+          ? mobileRuntime ? MOBILE_CPU_HAND_DETECTION_INTERVAL_MS : CPU_HAND_DETECTION_INTERVAL_MS
           : GPU_HAND_DETECTION_INTERVAL_MS;
         if (detectionNow - lastDetectionAt < detectionInterval) {
           frameRef.current = window.requestAnimationFrame(trackFrame);
@@ -1472,10 +1485,10 @@ function LiveCameraOverlay({
           : handTrackingState === "loading_cpu" ? "Starting CPU compatibility mode…"
             : handTrackingState === "switching" ? "Switching to CPU…"
               : handTrackingState === "cpu" ? "CPU compatibility mode"
-                : "Hand tracking unavailable"}</span>
+                : embeddedMobileBrowser ? "Open in Chrome or Safari for hand tracking" : "Hand tracking unavailable"}</span>
         {handTrackingState === "failed" && <button type="button" onClick={retryHandTracking}>Retry tracking</button>}
       </div>}
-      {cameraState !== "active" && <div className="camera-placeholder"><div className="camera-symbol"><Icon name="camera" /></div><button onClick={enableCamera} disabled={cameraState === "requesting"}>{cameraState === "requesting" ? "Requesting…" : cameraState === "denied" ? "Retry Camera" : "Enable Camera"}</button>{cameraState === "denied" && <small>Camera access is required for motion input.</small>}</div>}
+      {cameraState !== "active" && <div className="camera-placeholder"><div className="camera-symbol"><Icon name="camera" /></div><button onClick={enableCamera} disabled={cameraState === "requesting"}>{cameraState === "requesting" ? "Requesting…" : cameraState === "denied" ? "Retry Camera" : "Enable Camera"}</button>{(cameraState === "denied" || embeddedMobileBrowser) && <small>{embeddedMobileBrowser ? "For reliable hand tracking, open this link in Chrome or Safari." : "Camera access is required for motion input."}</small>}</div>}
       {cameraState === "active" ? <button className="camera-off-chip" type="button" onClick={disableCamera} aria-label="Turn off camera">×</button> : <span className="joint-chip">{controlTarget === "camera" ? "✦ Camera" : `✦ ${trackingMode === "both" ? "Both hands" : `${trackingMode[0].toUpperCase()}${trackingMode.slice(1)} hand`}`}</span>}
     </div>
   </aside>;
@@ -2950,7 +2963,7 @@ function App() {
     setTime((current) => Math.max(0, Math.min(current, duration)));
   }, [setMediaDuration, setSegment, setTime]);
 
-  if (session === undefined) return <main className="session-gate"><div className="loading-session">Loading study…</div></main>;
+  if (session === undefined) return <main className={`session-gate ${PARTICIPANT_MODE ? "participant-session-gate" : ""}`}><div className="loading-session">Loading study…</div></main>;
   if (session === null) return <SessionGate onStart={startParticipantSession} error={sessionError} />;
 
   const busyForMode = (mode: JobMode) => {
@@ -2981,7 +2994,7 @@ function App() {
     height: `${cropDraft.cropHeight / cropDraft.naturalHeight * 100}%`,
   } : undefined;
 
-  return <main className="app-shell">
+  return <main className={`app-shell ${PARTICIPANT_MODE ? "participant-theme" : ""}`}>
     <SideNavigation page={page} navigate={navigate} onExport={exportState} />
     <section className="app-main">
       <TopBar page={page} segment={segment} participant={session.participant.code} navigate={navigate} onExport={exportState} />

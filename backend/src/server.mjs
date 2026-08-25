@@ -128,8 +128,35 @@ const assets = new Map();
 const jobs = new Map();
 const versions = new Map();
 const works = new Map();
+const participantNames = new Map();
+const participantTasks = new Map();
 const events = [];
 const requestToJob = new Map();
+
+const defaultParticipantTaskAssignments = new Map([
+  ["P01", "A"],
+  ["P02", "B"],
+  ["P03", "B"],
+  ["P04", "A"],
+  ["P05", "A"],
+  ["P06", "C"],
+  ["P07", "A"],
+  ["P08", "C"],
+  ["P09", "B"],
+  ["P10", "C"],
+  ["P11", "A"],
+  ["P12", "C"],
+  ["P13", "A"],
+  ["P14", "A"],
+  ["P15", "B"],
+  ["P16", "A"],
+  ["P17", "A"],
+  ["P18", "C"],
+]);
+const legacyParticipantCodeAliases = new Map([
+  ["13", "P13"],
+  ["P6", "P16"],
+]);
 
 async function loadState() {
   try {
@@ -139,6 +166,8 @@ async function loadState() {
     for (const [id, job] of state.jobs || []) jobs.set(id, job);
     for (const [id, version] of state.versions || []) versions.set(id, version);
     for (const [id, work] of state.works || []) works.set(id, work);
+    for (const [code, name] of state.participantNames || []) participantNames.set(code, name);
+    for (const [code, task] of state.participantTasks || []) participantTasks.set(code, task);
   } catch {
     // First run or partial local state is fine for this prototype.
   }
@@ -178,6 +207,8 @@ async function saveState() {
     jobs: [...jobs.entries()],
     versions: [...versions.entries()],
     works: [...works.entries()],
+    participantNames: [...participantNames.entries()],
+    participantTasks: [...participantTasks.entries()],
   }, null, 2));
 }
 
@@ -337,7 +368,7 @@ function applyCors(req, res) {
     res.setHeader("vary", "Origin");
   }
   res.setHeader("access-control-allow-credentials", "true");
-  res.setHeader("access-control-allow-methods", "GET,POST,DELETE,OPTIONS");
+  res.setHeader("access-control-allow-methods", "GET,POST,PATCH,PUT,DELETE,OPTIONS");
   res.setHeader("access-control-allow-headers", "content-type,x-client-request-id");
 }
 
@@ -446,12 +477,35 @@ function participantCodeForProject(projectId) {
     || "unknown";
 }
 
+function participantNameForCode(code) {
+  return participantNames.get(code) || code;
+}
+
+function normalizedParticipantNumber(code) {
+  const rawCode = String(code || "").trim().toUpperCase();
+  if (legacyParticipantCodeAliases.has(rawCode)) return legacyParticipantCodeAliases.get(rawCode);
+  const displayValue = participantNameForCode(code);
+  const displayMatch = String(displayValue || "").trim().match(/^P?0*(\d{1,2})$/i);
+  if (displayMatch) return `P${displayMatch[1].padStart(2, "0")}`;
+  const rawMatch = rawCode.match(/^P?0*(\d{1,2})$/);
+  return rawMatch ? `P${rawMatch[1].padStart(2, "0")}` : null;
+}
+
+function participantTaskForCode(code) {
+  const storedTask = String(participantTasks.get(code) || "").trim().toUpperCase();
+  if (["A", "B", "C"].includes(storedTask)) return storedTask;
+  const participantNumber = normalizedParticipantNumber(code);
+  return participantNumber ? defaultParticipantTaskAssignments.get(participantNumber) || null : null;
+}
+
 function studyOverview() {
   const summaries = new Map();
   const ensureSummary = (code, projectId = `project_${code}`) => {
     if (!summaries.has(code)) {
       summaries.set(code, {
         participantCode: code,
+        participantName: participantNameForCode(code),
+        participantTask: participantTaskForCode(code),
         projectId,
         firstSeenAt: null,
         lastSeenAt: null,
@@ -518,7 +572,7 @@ function csvCell(value) {
 function overviewCsv() {
   const overview = studyOverview();
   const columns = [
-    "participantCode", "projectId", "firstSeenAt", "lastSeenAt", "sessionCount",
+    "participantCode", "participantName", "participantTask", "projectId", "firstSeenAt", "lastSeenAt", "sessionCount",
     "eventCount", "generationAttempts", "generationSucceeded", "generationFailed",
     "versionCount", "workCount", "confirmedGestures", "modes",
   ];
@@ -619,6 +673,8 @@ function participantStudyDetail(participantCode) {
     });
   return {
     participantCode: code,
+    participantName: participantNameForCode(code),
+    participantTask: participantTaskForCode(code),
     projectIds: [...projectIds],
     generatedAt: nowIso(),
     events: participantEvents,
@@ -1098,6 +1154,62 @@ async function deleteVersionFiles(version) {
   for (const outputName of outputNames) await unlink(resolveOutputPath(outputName)).catch(() => undefined);
   await rm(resolve(frameDir, safeName(version.id, "version")), { recursive: true, force: true }).catch(() => undefined);
   await unlink(resolve(posterDir, `${safeName(version.id, "version")}.jpg`)).catch(() => undefined);
+}
+
+async function deleteParticipantData(participantCode) {
+  const code = String(participantCode || "").trim();
+  const projectIds = new Set([...sessions.values()]
+    .filter((session) => session.participant.code === code)
+    .map((session) => session.project.id));
+  projectIds.add(`project_${code}`);
+  const belongs = (projectId) => projectIds.has(projectId) || participantCodeForProject(projectId) === code;
+  const participantVersions = [...versions.values()].filter((version) => belongs(version.projectId));
+  const participantWorks = [...works.values()].filter((work) => belongs(work.projectId));
+  const participantAssets = [...assets.values()].filter((asset) => belongs(asset.projectId));
+  const participantSessionIds = [...sessions.entries()]
+    .filter(([, session]) => session.participant.code === code || projectIds.has(session.project.id))
+    .map(([sessionId]) => sessionId);
+  const participantJobs = [...jobs.values()].filter((job) => {
+    const version = job.versionId ? versions.get(job.versionId) : null;
+    return belongs(job.projectId || version?.projectId);
+  });
+
+  for (const version of participantVersions) await deleteVersionFiles(version);
+  for (const work of participantWorks) {
+    const outputName = outputRelativeNameFromUrl(work.outputUrl, work.fileName || "");
+    if (outputName) await rm(resolveOutputPath(outputName), { force: true }).catch(() => undefined);
+    await unlink(resolve(posterDir, `${safeName(work.id, "work")}.jpg`)).catch(() => undefined);
+  }
+  for (const asset of participantAssets) {
+    const localPath = resolve(String(asset.localPath || ""));
+    if (localPath.startsWith(`${assetDir}/`)) await unlink(localPath).catch(() => undefined);
+  }
+
+  const deletedJobIds = new Set(participantJobs.map((job) => job.id));
+  for (const sessionId of participantSessionIds) sessions.delete(sessionId);
+  for (const asset of participantAssets) assets.delete(asset.id);
+  for (const job of participantJobs) jobs.delete(job.id);
+  for (const version of participantVersions) versions.delete(version.id);
+  for (const work of participantWorks) works.delete(work.id);
+  for (const [requestId, jobId] of requestToJob) if (deletedJobIds.has(jobId)) requestToJob.delete(requestId);
+  participantNames.delete(code);
+  participantTasks.delete(code);
+
+  const remainingEvents = events.filter((event) => !belongs(event.projectId));
+  const deletedEventCount = events.length - remainingEvents.length;
+  events.splice(0, events.length, ...remainingEvents);
+  await mkdir(storageDir, { recursive: true });
+  await writeFile(eventsPath, events.length ? `${events.map((event) => JSON.stringify(event)).join("\n")}\n` : "");
+  await saveState();
+
+  return {
+    sessions: participantSessionIds.length,
+    events: deletedEventCount,
+    jobs: participantJobs.length,
+    versions: participantVersions.length,
+    works: participantWorks.length,
+    assets: participantAssets.length,
+  };
 }
 
 function extractGestureTracks(gesture) {
@@ -1723,10 +1835,26 @@ async function handleApi(req, res, pathname) {
       return json(res, 200, studyOverview(), { "cache-control": "no-store" });
     }
     const participantDetailMatch = pathname.match(/^\/api\/admin\/participants\/([^/]+)$/);
-    if (req.method === "GET" && participantDetailMatch) {
+    if (participantDetailMatch) {
       const participantCode = decodeURIComponent(participantDetailMatch[1]);
       if (!/^[\w-]{1,64}$/.test(participantCode)) return error(res, 400, "INVALID_PARTICIPANT_CODE", "参与者编号格式不正确。");
-      return json(res, 200, participantStudyDetail(participantCode), { "cache-control": "no-store" });
+      const participantExists = studyOverview().participants.some((participant) => participant.participantCode === participantCode);
+      if (!participantExists) return error(res, 404, "PARTICIPANT_NOT_FOUND", "参与者不存在。");
+      if (req.method === "GET") {
+        return json(res, 200, participantStudyDetail(participantCode), { "cache-control": "no-store" });
+      }
+      if (req.method === "PATCH") {
+        const body = await readJson(req);
+        const participantName = String(body.participantName || "").trim();
+        if (!participantName || participantName.length > 80) return error(res, 400, "INVALID_PARTICIPANT_NAME", "参与者名称应为 1–80 个字符。");
+        participantNames.set(participantCode, participantName);
+        await saveState();
+        return json(res, 200, { participantCode, participantName }, { "cache-control": "no-store" });
+      }
+      if (req.method === "DELETE") {
+        const deleted = await deleteParticipantData(participantCode);
+        return json(res, 200, { ok: true, participantCode, deleted }, { "cache-control": "no-store" });
+      }
     }
     if (req.method === "PUT" && pathname === "/api/admin/settings") {
       const settings = updateStudySettings(await readJson(req));
