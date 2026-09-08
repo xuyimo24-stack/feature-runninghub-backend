@@ -1548,7 +1548,9 @@ async function runSeedance(input, apiKey, job) {
   if (!apiKey) throw new Error("研究管理员尚未在本机控制台配置 Doubao Seedance API Key。");
   const duration = normalizeSeedanceDuration(input?.settings?.durationSeconds);
   const model = normalizeSeedanceModel(input?.settings?.seedanceModel);
-  const prompt = [input.brief, input.instruction].filter(Boolean).join("\n").trim();
+  const prompt = input.mode === "text_edit"
+    ? String(input.instruction || "").trim()
+    : String(input.brief || "").trim();
   if (!prompt) throw new Error("缺少 Seedance 提示词。");
 
   const content = [{ type: "text", text: prompt }];
@@ -1573,14 +1575,6 @@ async function runSeedance(input, apiKey, job) {
       video_url: { url: referenceVideoUrl },
       role: "reference_video",
     });
-    if (input.referenceAssetId) {
-      const asset = assets.get(input.referenceAssetId);
-      if (asset) content.push({
-        type: "image_url",
-        image_url: { url: await assetAsDataUrl(asset) },
-        role: "reference_image",
-      });
-    }
   } else {
     throw new Error("Seedance 只用于 Create、Text Edit 和 Gesture Semantics。");
   }
@@ -1928,7 +1922,8 @@ async function handleApi(req, res, pathname) {
   if (req.method === "POST" && pathname === "/api/jobs") {
     const clientInput = await readJson(req);
     const input = applyServerStudySettings(clientInput);
-    if (!input.clientRequestId || !input.projectId || !input.mode || !input.brief) return error(res, 400, "INVALID_JOB_INPUT", "创建任务缺少必要字段。");
+    const generationPrompt = input.mode === "text_edit" ? input.instruction : input.brief;
+    if (!input.clientRequestId || !input.projectId || !input.mode || !String(generationPrompt || "").trim()) return error(res, 400, "INVALID_JOB_INPUT", "创建任务缺少必要字段。");
     ensureProjectSession(input.projectId);
     if (requestToJob.has(input.clientRequestId)) return json(res, 202, { job: jobs.get(requestToJob.get(input.clientRequestId)) });
     const job = {

@@ -112,6 +112,11 @@ const SEMANTIC_GESTURE_LABELS: Record<SemanticGestureId, string> = {
   pinch: "Pinch",
   fist: "Fist",
 };
+const SEMANTIC_GESTURE_DESCRIPTIONS: Record<SemanticGestureId, string> = {
+  open_palm: "Expand, reveal, or create a welcoming motion.",
+  pinch: "Gather, focus, or refine a precise detail.",
+  fist: "Add force, impact, or a sense of resolve.",
+};
 
 function sourceTypeLabel(sourceType: JobMode) {
   if (sourceType === "initial") return "Initial Motion";
@@ -529,9 +534,8 @@ async function withApiRetry<T>(operation: () => Promise<T>, attempts = 3): Promi
   throw lastError;
 }
 
-function Icon({ name }: { name: "brand" | "create" | "text" | "motion" | "versions" | "works" | "export" | "settings" | "camera" | "object" | "tip" | "spark" }) {
+function Icon({ name }: { name: "create" | "text" | "motion" | "versions" | "works" | "export" | "settings" | "camera" | "object" | "tip" | "spark" }) {
   const paths: Record<string, React.ReactNode> = {
-    brand: <><path d="M5 19V10m5 9V5m5 14V8m4 11V3" /><path d="M5 10l5-3 5 2 4-6" /></>,
     create: <><path d="M3 11.5 12 4l9 7.5" /><path d="M5.5 10.5V20h13v-9.5M9 20v-6h6v6" /></>,
     text: <><path d="M5 5h14M12 5v14M8 19h8" /></>,
     motion: <><path d="M8 12V7.5a1.5 1.5 0 0 1 3 0V11m0-4.5a1.5 1.5 0 0 1 3 0V11m0-3a1.5 1.5 0 0 1 3 0v4m0-2a1.5 1.5 0 0 1 3 0v4c0 4-3 7-7 7h-1c-3 0-5-2-6-4l-2-4a1.7 1.7 0 0 1 3-1l1 1" /></>,
@@ -539,7 +543,7 @@ function Icon({ name }: { name: "brand" | "create" | "text" | "motion" | "versio
     works: <><rect x="3" y="4" width="18" height="16" rx="2" /><path d="M3 9h18M8 4v16M16 4v16" /></>,
     export: <><path d="M12 3v12m0-12 4 4m-4-4L8 7" /><path d="M5 13v7h14v-7" /></>,
     settings: <><path d="M12 15.5a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7Z" /><path d="M19.4 15a1.8 1.8 0 0 0 .36 1.98l.04.04a2.1 2.1 0 0 1-2.97 2.97l-.04-.04a1.8 1.8 0 0 0-1.98-.36 1.8 1.8 0 0 0-1.09 1.65V21.3a2.1 2.1 0 0 1-4.2 0v-.06a1.8 1.8 0 0 0-1.09-1.65 1.8 1.8 0 0 0-1.98.36l-.04.04a2.1 2.1 0 0 1-2.97-2.97l.04-.04A1.8 1.8 0 0 0 3.8 15a1.8 1.8 0 0 0-1.65-1.09H2.1a2.1 2.1 0 0 1 0-4.2h.06A1.8 1.8 0 0 0 3.8 8.62a1.8 1.8 0 0 0-.36-1.98l-.04-.04a2.1 2.1 0 0 1 2.97-2.97l.04.04a1.8 1.8 0 0 0 1.98.36 1.8 1.8 0 0 0 1.09-1.65V2.1a2.1 2.1 0 0 1 4.2 0v.06a1.8 1.8 0 0 0 1.09 1.65 1.8 1.8 0 0 0 1.98-.36l.04-.04a2.1 2.1 0 0 1 2.97 2.97l-.04.04a1.8 1.8 0 0 0-.36 1.98 1.8 1.8 0 0 0 1.65 1.09h.06a2.1 2.1 0 0 1 0 4.2h-.06A1.8 1.8 0 0 0 19.4 15Z" /></>,
-    camera: <><rect x="3" y="6" width="18" height="13" rx="2" /><path d="m8 6 1.5-2h5L16 6" /><circle cx="12" cy="12.5" r="3" /></>,
+    camera: <><path d="M3 6h18v13H3z" /><path d="m8 6 1.5-2h5L16 6" /><circle cx="12" cy="12.5" r="3" /></>,
     object: <><path d="m12 3 8 4.5v9L12 21l-8-4.5v-9L12 3Z" /><path d="m4 7.5 8 4.5 8-4.5M12 12v9" /></>,
     tip: <><path d="M12 3v10" /><circle cx="12" cy="16.5" r="3.5" /></>,
     spark: <><path d="m12 2 1.5 5.5L19 9l-5.5 1.5L12 16l-1.5-5.5L5 9l5.5-1.5L12 2Z" /><path d="m18 15 .8 2.2L21 18l-2.2.8L18 21l-.8-2.2L15 18l2.2-.8L18 15Z" /></>,
@@ -965,7 +969,6 @@ function SideNavigation({ page, navigate, onExport }: { page: Page; navigate: (p
   ];
   const activePrimaryIndex = items.findIndex((item) => item.page === page);
   return <nav className="side-navigation" aria-label="Workspace navigation">
-    <div className="brand-mark" title="MotionLab"><Icon name="brand" /></div>
     <div className="nav-primary" data-active-index={activePrimaryIndex >= 0 ? activePrimaryIndex : undefined}>{items.map((item) => <button aria-pressed={page === item.page} key={item.page} className={page === item.page ? "active" : ""} onClick={() => navigate(item.page)} title={item.label}><Icon name={item.icon} /><span>{item.label}</span></button>)}</div>
     <div className="nav-divider" />
     <div className="nav-secondary">
@@ -1555,7 +1558,8 @@ function SemanticGestureControls({
       {(Object.keys(SEMANTIC_GESTURE_LABELS) as SemanticGestureId[]).map((id) => {
         const intensity = observation?.id === id ? observation.intensity : 0;
         return <article className={`semantic-gesture-card${observation?.id === id ? " active" : ""}${confirmedObservation?.id === id ? " confirmed" : ""}`} key={id}>
-        <div><strong>{SEMANTIC_GESTURE_LABELS[id]}</strong><output>{observation?.id === id ? `${observation.intensity}%` : "0%"}</output></div>
+        <div className="semantic-gesture-card-heading"><strong>{SEMANTIC_GESTURE_LABELS[id]}</strong><output>{observation?.id === id ? `${observation.intensity}%` : "0%"}</output></div>
+        <p>{SEMANTIC_GESTURE_DESCRIPTIONS[id]}</p>
         <div className="semantic-strength-meter" aria-label={`${SEMANTIC_GESTURE_LABELS[id]} strength ${intensity}%`}>
           <span style={{ width: `${intensity}%` }} />
         </div>
@@ -2468,8 +2472,11 @@ function App() {
       ? aiWorkflowPrompt
       : mode === "gesture_semantic"
         ? confirmedSemanticGesture ? latestSemanticPrompts[confirmedSemanticGesture.id].trim() : ""
-        : intent.trim();
-    if (!brief) { setToast(mode === "gesture_semantic" ? "Confirm the detected gesture and strength first." : "请先填写动画意图。"); return; }
+        : mode === "text_edit"
+          ? ""
+          : intent.trim();
+    const submittedPrompt = mode === "text_edit" ? instruction.trim() : brief;
+    if (!submittedPrompt) { setToast(mode === "gesture_semantic" ? "Confirm the detected gesture and strength first." : mode === "text_edit" ? "Please enter a text edit instruction." : "请先填写动画意图。"); return; }
     if (mode === "initial" && !pendingFile && !referenceAssetId) { setToast("Upload a reference image first."); return; }
     if (mode === "text_edit" && !textReferenceVersion) { setToast("Choose a compatible reference video first."); setTextVersionPickerOpen(true); return; }
     if ((mode === "motion_edit" || mode === "gesture_semantic") && !motionReferenceFile && !motionReferenceAssetId) { setToast("Choose a version frame first."); setMotionFramePickerOpen(true); return; }
@@ -2527,8 +2534,14 @@ function App() {
     const createGenerationJob = async (forceReferenceUpload = false) => {
       const textBaseVersionId = textReferenceVersion?.id;
       const frameBasedMode = mode === "motion_edit" || mode === "gesture_semantic";
-      const uploadFile = frameBasedMode ? motionReferenceFile : pendingFile;
-      let assetId = forceReferenceUpload ? undefined : frameBasedMode ? motionReferenceAssetId ?? undefined : referenceAssetId ?? undefined;
+      const uploadFile = frameBasedMode ? motionReferenceFile : mode === "initial" ? pendingFile : undefined;
+      let assetId = forceReferenceUpload
+        ? undefined
+        : frameBasedMode
+          ? motionReferenceAssetId ?? undefined
+          : mode === "initial"
+            ? referenceAssetId ?? undefined
+            : undefined;
       if (uploadFile && !assetId) {
         setUploadingModes((current) => ({ ...current, [mode]: true }));
         const uploaded = await api.uploadAsset(uploadFile, { projectId: session.project.id, assetType: "reference" });
@@ -3175,7 +3188,7 @@ function App() {
             <VersionPreview version={version} />
             <div className="version-card-heading"><span>V{versions.length - index}</span><div><strong>{version.title}</strong><small>{sourceTypeLabel(version.sourceType)}</small></div>{isActive && <em>Active</em>}</div>
             <div className="version-segment"><span>SEGMENT</span><strong>{formatTime(versionSegment.start)} – {formatTime(versionSegment.end)}</strong><small>{versionSegment.duration.toFixed(2)}s</small></div>
-            <p className="version-description">{version.instruction || version.brief || "Generated motion take"}</p>
+            <p className="version-description" aria-hidden={version.sourceType === "motion_edit"}>{version.sourceType === "motion_edit" ? "\u00a0" : version.instruction || version.brief || "Generated motion take"}</p>
             <div className="version-card-actions"><button className="primary" onClick={() => setPreviewDialogVersionId(version.id)}>Preview</button><button disabled={archivingVersionIds.includes(version.id)} onClick={() => void archiveVersion(version)}>{archivingVersionIds.includes(version.id) ? "Archiving…" : "Archive"}</button></div>
           </article>;
         })}</div> : <div className="empty-versions panel"><Icon name="versions" /><h2>No versions yet</h2><p>Generate an initial motion in Create to begin comparing versions.</p><button className="primary" onClick={() => navigate("create")}>Go to Create</button></div>}
